@@ -57,9 +57,9 @@ def check(tmp):
         key=uuid.uuid4().hex
         write(ws.data/(key+'.json'),args)
         return ws.request(key)
-    def start(*agents):
+    def start(*agents, rounds=1):
         nonlocal run
-        item=request(action='start',route='codex:default',mode='ask',delegates=[k+':default' for k in agents],text='测试读文件')
+        item=request(action='start',route='codex:default',mode='ask',delegates=[k+':default' for k in agents],rounds=rounds,text='测试读文件')
         run=item['run']
     run=''
     def ctrl(op,index=0):
@@ -119,6 +119,11 @@ def check(tmp):
     d=done()
     assert d['stage']=='complete'
     assert len(set(m['messages'][0]['terminal'] for m in d['dispatch']['members']))==2
+    start('agy', rounds=3)
+    d=done()
+    assert d['stage']=='complete' and d['dispatch']['rounds']==3
+    assert len(d['dispatch']['round_notes'])==2
+    assert len([m for m in d['dispatch']['members'][0]['messages'] if m['role']=='ask'])==3
     (proj/'agy.hold').touch();(proj/'agy.entered').unlink()
     start('agy')
     s=waituntil(lambda:(proj/'agy.entered').exists())

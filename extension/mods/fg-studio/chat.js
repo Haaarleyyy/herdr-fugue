@@ -1,4 +1,5 @@
 import { roster, dispatchBoard } from "./dispatch.js";
+import { orchestraRoster, orchestraBoard } from "./orchestra.js";
 import { questionPanel } from "./question.js";
 import { activityPanel } from "./activity.js";
 import { div } from "gpui-kit";
@@ -11,7 +12,11 @@ const starters=[
   ["spark","检查改动","ask","请审查当前项目中还未提交的修改，按影响程度列出问题、位置和建议的验证方法。"],
   ["flask","补充测试","team","请找出项目里最缺少测试的关键逻辑，提出最小的补测方案和验收标准。"]
 ];
-const phaseName=(d,role)=>d.detail?.mode==="ask"?"分析":d.detail?.mode==="edit"?"修改":({plan:"制定方案",build:"实施",review:"审核",solve:"处理疑难",fallback:"进行备用审核"})[role]||"准备";
+const phaseName=(d,role)=>d.detail?.mode==="ask"?"分析":d.detail?.mode==="edit"?"修改":({
+  plan:"制定方案",plan_draft:"方案起草",plan_critique:"方案红队会审",plan_converge:"方案收敛定稿",
+  lead_assign:"主控拆单分工",execute:"子代理执行",lead_supervise:"主控监工裁决",lead_integrate:"主控汇总整合",lead_rework:"主控定向返工",
+  build:"实施",review:"审核",solve:"处理疑难",fallback:"进行备用审核"
+})[role]||"准备";
 function message(d,m,i) {
   const t=theme(), user=m.role==="user";
   const copy=button("copy"+i,"","copy",c=>{c.write_to_clipboard(m.text);notify({title:"已复制",timeout:1300});},{tip:"复制消息",i:13,h:24});
@@ -46,20 +51,20 @@ function gate(d) {
       .child(button("cancel-ok","确认取消",null,c=>d.request("cancel",c),{danger:true,border:true,off:d.pending})));
 }
 function composer(d,action) {
-  const t=theme(),feedback=action==="feedback",team=d.mode==="team",narrow=d.w<565, tiny=d.w<420;
-  const name=team?presetName(d.data,d.routes):caption(d.data,d.route);
+  const t=theme(),feedback=action==="feedback",team=d.mode==="team",orch=d.mode==="orchestra",narrow=d.w<565, tiny=d.w<420;
+  const name=team?presetName(d.data,d.routes):orch?"深度编排":caption(d.data,d.route);
   const multi=!!d.parallel, selected=d.route?.split(":")[0];
-  const disabled=!d.input.value().trim()||d.pending||d.loading||d.busy()||(multi&&d.parallel.length<2)||!!d.dispatch&&(!d.dispatch.length||d.missing().length||d.data?.core===false);
+  const disabled=!d.input.value().trim()||d.pending||d.loading||d.busy()||(multi&&d.parallel.length<2)||!!d.dispatch&&(!d.dispatch.length||d.missing().length||d.data?.core===false)||(orch&&(!d.orchestra||d.missing().length));
   const handoff=d.detail?.mode!=="team"&&action==="follow"&&team;
-  const solo=!!d.detail&&!team&&action==="reply";
+  const solo=!!d.detail&&!team&&!orch&&action==="reply";
   const send=feedback?"发送意见":["follow","reply"].includes(action)?"继续对话":"发送任务";
   return v_flex().flex_none().w_full().gap(6)
     .when(feedback,el=>el.child(gate(d)))
-    .when(team&&!feedback&&(!!d.refs?.length||handoff),el=>el.child(h_flex().flex_wrap().gap(5).items_center()
+    .when((team||orch)&&!feedback&&(!!d.refs?.length||handoff),el=>el.child(h_flex().flex_wrap().gap(5).items_center()
       .when(handoff,x=>x.child(line("将当前对话交给协作",12,t.muted).pl(7)))
       .children((d.refs||[]).map((id,i)=>{
         const row=d.data.items.find(r=>r.id===id);
-        const label=row?(AGENTS[row.agent]||"协作")+" · "+row.title.slice(0,9):"引用已失效";
+        const label=row?(AGENTS[row.agent]||(row.agent==="orchestra"?"深度编排":"协作"))+" · "+row.title.slice(0,9):"引用已失效";
         return button("cited"+i,label,"x",()=>d.refs=d.refs.filter(x=>x!==id),{tip:"移除引用 · "+(row?.title||""),on:true,h:25});
       }))))
     .when(d.files.length, el=>el.child(h_flex().id("refs").gap(5).flex_wrap().max_h(67).overflow_y_scrollbar().mode("hover").children(d.files.map((f,i)=>
@@ -71,7 +76,9 @@ function composer(d,action) {
         .child(button("attach","","plus",()=>d.extras=!d.extras,{i:18,tip:"添加文件或粘贴",on:d.extras,round:true}))
         .when(multi,el=>el.child(line("已选 "+d.parallel.length+" 个 Agent",12,t.muted)))
         .when(!!d.dispatch,el=>el.child(line("只读调度  ·  "+d.dispatch.length+" 个子任务",12,t.muted)))
-        .when(!feedback&&!multi&&!d.dispatch,el=>el
+        .when(orch&&!feedback,el=>el.child(line("深度编排  ·  "+(d.orchestra?.workers?.length||0)+" 个工位",12,t.muted))
+          .child(button("references",narrow?"":"引用对话","comment",c=>d.go("references",c),{tip:"将其他对话的结果带入深度编排",on:!!d.refs?.length})))
+        .when(!feedback&&!multi&&!d.dispatch&&!orch,el=>el
           .when(!!d.detail||!team,x=>x.child(button("mode",tiny?"":team?"协作":MODES[d.mode],team?"layers":d.mode==="ask"?"comment":"pen",c=>d.go("modes",c),{arrow:!tiny,tip:"选择 Agent 与工作方式"})))
           .child(button("pick-model",tiny?name.slice(0,7):narrow?name.slice(0,13):name.slice(0,24),team?"layers":provider(selected,14),c=>{
             d.go("models",c);
@@ -81,7 +88,7 @@ function composer(d,action) {
           .when(solo,x=>x.child(button("handoff",narrow?"":"交给协作","layers",c=>d.handoff(c),{tip:"带着这段对话继续协作，可再引用其他结果"}))))
         .when(feedback,el=>el.child(line(tiny?"讨论方案":"输入修改意见或追问",12,t.dim)))
         .child(gap())
-        .when(team&&!feedback,el=>el.child(button("gate",narrow?"":d.gate?"先确认方案":"自动实施",d.gate?"circle-check":"spark",
+        .when((team||orch)&&!feedback,el=>el.child(button("gate",narrow?"":d.gate?"先确认方案":"自动实施",d.gate?"circle-check":"spark",
           ()=>d.gate=!d.gate,{color:d.gate?t.muted:"#B97717",tip:d.gate?"先确认方案 · 点击切换自动实施":"自动实施 · 点击改为先确认方案"})))
         .child(button("send",feedback&&!tiny?"发送意见":"","send",c=>d.request(action,c),{tip:multi?"分别发送给所选 Agent":send,round:true,strong:true,i:18,h:32,off:disabled}))))
     .when(d.extras,el=>el.child(h_flex().gap(6).items_center().flex_none()
@@ -90,7 +97,7 @@ function composer(d,action) {
         const s=c.read_from_clipboard();if(s)d.input.replace(s);else notify({title:"剪贴板里没有文本"});d.extras=false;
       },{border:true}))))
     .when(multi,el=>el.child(div().pl(9).text_size(12).text_color(t.muted).child("勾选 2 至 4 个 Agent，同一条消息会分别发到独立的只读对话。")))
-    .when(!feedback&&(d.mode==="edit"||team&&!d.gate||team&&narrow),el=>el.child(line(team&&d.gate?"方案确认后再实施":"发送后可直接修改项目文件",11.5,t.dim).pl(10)));
+    .when(!feedback&&(d.mode==="edit"||(team||orch)&&!d.gate||(team||orch)&&narrow),el=>el.child(line((team||orch)&&d.gate?"方案确认后再实施":"发送后可直接修改项目文件",11.5,t.dim).pl(10)));
 }
 function home(d) {
   const t=theme();
@@ -99,7 +106,10 @@ function home(d) {
     .child(v_flex().w_full().max_w(685).items_center().flex_none().gap(d.h>440?21:12)
       .child(h_flex().items_center().gap(11).flex_none().child(logo(32))
         .child(line("今天想做什么？",d.w<410?22:26).font_semibold()))
-      .child(v_flex().w_full().gap(11).flex_none().child(agentPicker(d)).when(!!d.dispatch,e=>e.child(roster(d))).child(composer(d,"start")))
+      .child(v_flex().w_full().gap(11).flex_none().child(agentPicker(d))
+        .when(!!d.dispatch,e=>e.child(roster(d)))
+        .when(d.mode==="orchestra",e=>e.child(orchestraRoster(d)))
+        .child(composer(d,"start")))
       .when(d.missing().length>0,el=>el.child(button("setup","缺少所选客户端，配置本机模型","sliders",c=>d.go("models",c),{border:true})))
       .child(h_flex().items_center().justify_center().flex_wrap().gap(8)
         .children(starters.map(([icon,label,mode,text],i)=>button("starter"+i,label,icon,()=>{
@@ -112,6 +122,7 @@ function home(d) {
 export function chat(d) {
   const t=theme(),v=d.detail,live=d.live();
   if(!v&&!live)return home(d);
+  if(v?.mode==="orchestra")return orchestraBoard(d,composer,progress);
   if(v?.dispatch&&!(v.stage==="complete"&&d.mode==="team"&&!live))return dispatchBoard(d);
   const status=v?.stage, team=v?.mode==="team", done=status==="complete"||status==="cancelled";
   const waiting=!live&&["input","paused"].includes(status);

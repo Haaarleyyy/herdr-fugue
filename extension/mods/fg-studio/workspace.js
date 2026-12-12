@@ -1,5 +1,6 @@
 import { shared, setShared, focused, notify } from "herdr";
 import { leaf } from "./ui.js";
+import { cloneOrchestra } from "./orchestra.js";
 
 const KEY="fg-studio.projects";
 export const projects=()=>shared(KEY)||[];
@@ -56,8 +57,8 @@ export function publish(d) {
   index(d.folder,items,all,highlighted);
   // Unsent text, attachments and form answers never enter persisted shared state.
   const drafts=Object.values(d.drafts).filter(x=>x.blank&&x.id!==d.blank)
-    .map(x=>({id:x.id,folder:x.folder,agent:x.dispatch?"dispatch":x.parallel?"parallel":x.mode==="team"?"team":x.route?.split(":")[0]}));
-  if(!selected&&d.blank&&!d.follow&&d.hideBlank!==d.blank)drafts.unshift({id:d.blank,folder:d.folder,agent:d.dispatch?"dispatch":d.parallel?"parallel":d.mode==="team"?"team":d.route?.split(":")[0]});
+    .map(x=>({id:x.id,folder:x.folder,agent:x.dispatch?"dispatch":x.parallel?"parallel":x.mode==="orchestra"?"orchestra":x.mode==="team"?"team":x.route?.split(":")[0]}));
+  if(!selected&&d.blank&&!d.follow&&d.hideBlank!==d.blank)drafts.unshift({id:d.blank,folder:d.folder,agent:d.dispatch?"dispatch":d.parallel?"parallel":d.mode==="orchestra"?"orchestra":d.mode==="team"?"team":d.route?.split(":")[0]});
   const entry={folder:d.folder,uid:d.uid,page:d.page,selected,highlighted,busy:all.busy,run:all.run,runs:all.runs,
     items:items.slice(0,18),drafts,blank:!d.follow?d.blank:"",source:d.source};
   const key="fg-studio.nav."+d.tab;
@@ -69,7 +70,7 @@ export function stash(d) {
   const key=draftKey(d.folder,id);
   if(!d.input.value()&&!d.files.length){delete d.drafts[key];return;}
   d.drafts[key]={id,folder:d.folder,blank:!d.detail,text:d.input.value(),files:[...d.files],
-    mode:d.mode,route:d.route,routes:{...d.routes},gate:d.gate,source:d.source,token:d.detail?.token,
+    mode:d.mode,route:d.route,routes:{...d.routes},orchestra:cloneOrchestra(d.orchestra),gate:d.gate,source:d.source,token:d.detail?.token,
     dispatch:d.dispatch?[...d.dispatch]:null,parallel:d.parallel?[...d.parallel]:null,refs:[...(d.refs||[])],agents:{...d.agents}};
 }
 
@@ -103,7 +104,7 @@ export function restore(d, detail, target) {
     d.resetConfig();
     if(draft&&draft.token===detail?.token){
       d.dispatch=draft.dispatch||null;d.parallel=draft.parallel;d.refs=draft.refs||[];d.agents=draft.agents||{};
-      d.mode=draft.mode;d.route=draft.route;d.routes=draft.routes;d.gate=draft.gate;
+      d.mode=draft.mode;d.route=draft.route;d.routes=draft.routes;d.orchestra=cloneOrchestra(draft.orchestra)||d.orchestra;d.gate=draft.gate;
     }
     if(switchFolder){d.search.set_value("");d.hfilter="all";d.stopping=false;}
   } else d.detail=detail;

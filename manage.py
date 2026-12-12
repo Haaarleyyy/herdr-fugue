@@ -24,7 +24,7 @@ def validate_source(tree):
         check(any(name==k or name.startswith(k+"/") for k in TARGETS),"扩展路径无效")
         result[name]=hashlib.sha256(path.read_bytes()).hexdigest()
     base=STORE+"/engine/"
-    for filename in ("flow","workflow.py","desktop.py","dispatch.py","providers.py","models.json",
+    for filename in ("flow","workflow.py","desktop.py","dispatch.py","orchestra.py","providers.py","models.json",
                      "aris_bridge.py","tui.py","questions.py","activity.py","catalog.py"):
         check(base+filename in result, "源码缺失 "+filename)
     check(result.get(base+"vendor/superaris-0.1.0-py3-none-any.whl")=="89df05ee5ac12d5d097318087f1d533d75ccab99704a62391b30d499f654c7b4",

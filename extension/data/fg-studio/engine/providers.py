@@ -347,12 +347,14 @@ def invoke(
     statuses: list[str],
     *,
     assignments: int = 0,
+    extra_schema: dict | None = None,
+    writable_override: bool | None = None,
     executable: str | None = None,
     on_tick: Callable[[float, tuple[str, str], list[tuple[str, str]]], None] | None = None,
 ) -> dict:
     backend, model, effort = parse_route(route)
     model_args = [] if model == "default" else ["--model", model]
-    writable = role in {"build", "solve"}
+    writable = (role in {"build", "solve"}) if writable_override is None else bool(writable_override)
     schema = {
         "type": "object",
         "additionalProperties": False,
@@ -369,6 +371,11 @@ def invoke(
         fields_by_slot = {f"task{i}":{"type":"string"} for i in range(assignments)}
         schema["properties"].update(fields_by_slot)
         schema["required"].extend(fields_by_slot)
+    if extra_schema:
+        schema["properties"].update(extra_schema)
+        for key in extra_schema:
+            if key not in schema["required"]:
+                schema["required"].append(key)
     schema_file = attempt / "schema.json"
     schema_file.write_text(json.dumps(schema), encoding="utf-8")
     prompt_file = attempt / "prompt.txt"
@@ -520,4 +527,8 @@ def invoke(
         if not all(isinstance(t,str) and t.strip() and len(t)<=3000 for t in tasks):
             raise ProviderError("主控未返回有效分工，尚未启动任何子任务。")
         reply["tasks"]=[t.strip() for t in tasks]
+    if extra_schema:
+        for key in extra_schema:
+            if key in result:
+                reply[key] = result[key]
     return reply
