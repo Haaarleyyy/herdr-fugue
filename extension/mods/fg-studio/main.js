@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, TextareaState, ScrollHandle } from "gpui-base";
 import { appHome, theme, checking, exec, focused, panes, props, readTextFile, writeTextFile, nextCommand, notify, pickFiles, run, shared, setShared } from "herdr";
-import { button, line, leaf, gap, glyph, MODES, PHASE, ROLES } from "./ui.js";
+import { button, line, leaf, gap, glyph, MODES, PHASE, ROLES, LEADS } from "./ui.js";
 import { modes, models, history, references, conversationMenu } from "./pages.js";
 import { toggleActivity } from "./activity.js";
 import { answerText } from "./question.js";
@@ -74,6 +74,7 @@ export default class Studio extends View {
         if(cmd==="trash"){this.search.set_value("");this.hfilter="trash";this.go("history",c);}
         if(cmd==="new") this.newChat(c);
         if(cmd==="dispatch"&&!this.detail&&!this.busy())this.pickAgent("dispatch",c);
+        if(cmd.startsWith("lead-")&&this.page==="chat")this.selectLead(cmd.slice(5));
         if(cmd==="parallel"&&!this.detail&&!this.busy())this.pickAgent("parallel",c);
         if(cmd.startsWith("agent-")&&(!this.detail||this.detail.stage==="complete")&&!this.busy()){
           const name=cmd.slice(6);
@@ -122,14 +123,23 @@ export default class Studio extends View {
   agentRoute(b) {
     return this.agents?.[b]||(this.route?.startsWith(b+":")?this.route:SOLO[b]);
   }
+  selectLead(backend) {
+    if(!this.dispatch||this.detail||this.pending||!LEADS.includes(backend))return;
+    if(this.data?.health?.some(s=>s.cmd===backend&&!s.ok))return;
+    // Children keep their own full routes, including when using the same client.
+    if(this.route?.startsWith(backend+":"))return;
+    this.chooseRoute(this.agentRoute(backend));
+  }
   pickAgent(b,c) {
     const current=this.route?.split(":")[0];
     if(current)this.agents[current]=this.route;
     if(b==="dispatch"){
       if(this.detail)return;
-      this.parallel=null;this.refs=[];this.mode="ask";this.source="codex";this.route=this.agentRoute("codex");
-      const first=["agy","claude","gemini","codex"].find(k=>this.data?.health?.some(s=>s.cmd===k&&s.ok))||"agy";
-      this.dispatch=this.dispatch||[this.agentRoute(first)];
+      if(this.dispatch)return;
+      const available=LEADS.filter(k=>this.data?.health?.some(s=>s.cmd===k&&s.ok));
+      const lead=available[0]||LEADS[0], first=available.find(k=>k!==lead)||lead;
+      this.parallel=null;this.refs=[];this.mode="ask";this.source=lead;this.route=this.agentRoute(lead);
+      this.dispatch=[this.agentRoute(first)];
       this.publish();c.notify();return;
     }
     this.dispatch=null;
@@ -167,7 +177,7 @@ export default class Studio extends View {
   }
   missing() {
     if(!this.data?.health)return [];
-    const required=this.dispatch?[this.agentRoute("codex"),...this.dispatch]:this.parallel?this.parallel.map(k=>this.agentRoute(k)):this.mode==="team"?[this.routes.plan,this.routes.build,this.routes.review]:[this.route];
+    const required=this.dispatch?[this.route,...this.dispatch]:this.parallel?this.parallel.map(k=>this.agentRoute(k)):this.mode==="team"?[this.routes.plan,this.routes.build,this.routes.review]:[this.route];
     return [...new Set(required.filter(Boolean).map(v=>v.split(":")[0]))]
       .filter(b=>!this.data.health.some(s=>s.cmd===b&&s.ok));
   }
@@ -177,7 +187,7 @@ export default class Studio extends View {
       this.routes=Object.fromEntries(Object.keys(this.routes).map(k=>[k,route]));
       this.gate=true;
     }
-    if(this.mode!=="team"&&(!this.dispatch||backend==="codex"))this.chooseRoute(route);
+    if(this.mode!=="team")this.chooseRoute(route);
   }
   changeDetail(detail,target=null) { return restore(this,detail,target); }
   navigate(to,c) {
@@ -243,7 +253,7 @@ export default class Studio extends View {
           this.source=this.route.split(":")[0];this.agents[this.source]=this.route;
         }
         if(!this.busy())this.pendingText=null;
-        if(full&&!changed)this.resetConfig();
+        if(full&&!changed&&!this.dispatch)this.resetConfig();
         if(!this.busy())this.follow=false;
         this.error=info.warning||((info.detail&&this.job.run===info.detail.id)||(!info.detail&&!this.job.run)?this.job.error||"":"");
         this.publish();
@@ -332,7 +342,7 @@ export default class Studio extends View {
       req.draft=this.blank;
       if(this.dispatch){
         if(!this.dispatch.length||this.missing().length||this.data.core===false)return;
-        req.route=this.agentRoute("codex");req.mode="ask";
+        req.mode="ask";
         req.delegates=[...this.dispatch];
       }
       if(this.parallel){

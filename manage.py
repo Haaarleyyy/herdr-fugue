@@ -90,7 +90,7 @@ def manage(root,home,action,resources=HERE,move=os.replace):
             if action=="install":
                 copy_source(tree,stage)
                 (stage/STORE/"engine/flow").chmod(0o755)
-                (stage/RECEIPT).write_text(json.dumps(dict(id=ID,targets=TARGETS,version="1.5.0"),indent=2))
+                (stage/RECEIPT).write_text(json.dumps(dict(id=ID,targets=TARGETS,version="1.6.0"),indent=2))
             old=[];new=[]
             try:
                 for name in [*TARGETS,RECEIPT]:
@@ -108,7 +108,7 @@ def manage(root,home,action,resources=HERE,move=os.replace):
                 for dst,src in reversed(new): os.replace(dst,src)
                 for dst,b in reversed(old): os.replace(b,dst)
                 raise
-        msg="已移除扩展，对话与项目数据已保留。" if action=="remove" else "已安装赋格 1.5.0。"
+        msg="已移除扩展，对话与项目数据已保留。" if action=="remove" else "已安装赋格 1.6.0。"
         if old:msg+="\n上一版已备份到 "+str(backup)
         return msg
 

@@ -2,7 +2,7 @@ import { taskActivity } from "./activity.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextView } from "gpui-base";
 import { theme, notify } from "herdr";
-import { AGENTS, button, caption, gap, glyph, line, provider, scroll, elapsed } from "./ui.js";
+import { AGENTS, LEADS, button, caption, gap, glyph, line, provider, scroll, elapsed } from "./ui.js";
 
 const steps={planning:"正在分工",working:"子任务执行中",merging:"正在汇总",paused:"已暂停",done:"已汇总"};
 const states={pending:"待分工",running:"执行中",done:"已完成",stopped:"已停止",taken:"已接管",failed:"未完成"};
@@ -10,15 +10,20 @@ const para=(text,t)=>div().w_full().text_size(13).text_color(t).line_height("21p
 const md=(key,text)=>TextView.markdown("dispatch-"+key,text).raw_html(false).selectable(true).w_full().text_size(14);
 
 export function roster(d) {
-  const t=theme(), members=d.dispatch;
+  const t=theme(), members=d.dispatch, lead=d.route.split(":")[0];
   const missing=b=>d.data?.health?.some(s=>s.cmd===b&&!s.ok);
-  const note=d.data?.core===false?"未找到 Herdr Core（hc），安装后请重新检测。":missing("codex")?"主控需要 Codex，请先安装并登录。":
+  const note=d.data?.core===false?"未找到 Herdr Core（hc），安装后请重新检测。":missing(lead)?"请选择已安装的主控，或安装客户端后重新检测。":
     members.some(r=>missing(r.split(":")[0]))?"请移除未安装的 Agent，或安装后重新检测。":"可重复添加同一 Agent，最多 4 个。分工、子任务和汇总分别使用模型额度。";
   return v_flex().gap(8).flex_none().w_full().rounded(14).border_1().border_color(t.border).p(12)
-    .child(h_flex().items_center().gap(6).flex_wrap()
-      .child(provider("codex",17)).child(line("Codex 主控",13).font_semibold())
-      .child(line("分工 → 并行处理 → 汇总",12,t.muted)).child(gap())
-      .child(button("lead-model",caption(d.data,d.route).slice(0,22),"sliders",c=>{d.go("models",c);d.role="solo";d.filter="codex";},{arrow:true,h:25,tip:"选择主控模型"})))
+    .child(h_flex().items_center().gap(5).flex_wrap()
+      .child(line("主控",13).font_semibold().pr(3))
+      .children(LEADS.map(b=>button("lead-"+b,AGENTS[b],provider(b,14),()=>d.selectLead(b),
+        {h:28,size:12.5,on:b===lead,color:b===lead?t.accent:t.muted,off:missing(b)||d.pending,tip:missing(b)?"未安装 "+AGENTS[b]:"由 "+AGENTS[b]+" 分工与汇总"})))
+      .child(gap())
+      .child(button("lead-model",caption(d.data,d.route).slice(0,22),"sliders",c=>{
+        d.go("models",c);d.role="solo";d.filter=lead;
+      },{arrow:true,h:27,tip:"选择主控型号与推理强度 · "+d.route})))
+    .child(div().w_full().h(1).bg(t.border).flex_none())
     .child(h_flex().items_center().flex_wrap().gap(5)
       .child(line("子任务  "+members.length+"/4",12,t.muted))
       .children(members.map((route,i)=>{
@@ -79,11 +84,13 @@ function childCard(d,m,i) {
 }
 export function dispatchBoard(d) {
   const t=theme(), v=d.detail, b=v.dispatch, live=d.live(), done=v.stage==="complete";
+  const lead=v.route.split(":")[0];
   const count=b.members.filter(m=>m.status==="done").length;
   const busy=d.pending||d.loading, summaries=v.messages.slice(1);
   return v_flex().flex_1().min_h(0).w_full().items_center().px(d.w<480?12:24).pb(12)
     .child(h_flex().w_full().max_w(785).flex_none().items_center().gap(7).h(40)
-      .child(provider("codex",18)).child(line("Codex 主控",14).font_semibold())
+      .child(provider(lead,18)).child(line(AGENTS[lead]+" 主控",14).font_semibold().tooltip(v.route))
+      .when(d.w>560,e=>e.child(line(caption(d.data,v.route),12,t.dim).tooltip(v.route)))
       .when(live,e=>e.child(glyph("spinner",14,t.accent).spin(940)))
       .child(line(live?steps[b.phase]:done?"已汇总":"待继续",12,t.muted))
       .child(gap()).when(live&&d.w>440,e=>e.child(line(elapsed(d.job.at),12,t.dim)))
@@ -95,7 +102,7 @@ export function dispatchBoard(d) {
       .children(b.members.map((m,i)=>childCard(d,m,i)))
       .children(summaries.map((a,i)=>v_flex().w_full().gap(8).p(6).flex_none()
         .child(h_flex().items_center().gap(6)
-          .child(provider("codex",16))
+          .child(provider((a.route||v.route).split(":")[0],16))
           .child(line((done&&i===summaries.length-1?"主控汇总":"历史汇总")+"  ·  第 "+(i+1)+" 轮",14).font_semibold())
           .child(gap()).child(button("copy-summary"+i,"","copy",c=>{c.write_to_clipboard(a.text);notify({title:"已复制汇总"});},{tip:"复制汇总"})))
         .child(md(v.id+"-summary-"+i,a.text)))))

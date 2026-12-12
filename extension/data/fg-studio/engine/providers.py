@@ -369,6 +369,12 @@ def invoke(
         fields_by_slot = {f"task{i}":{"type":"string"} for i in range(assignments)}
         schema["properties"].update(fields_by_slot)
         schema["required"].extend(fields_by_slot)
+        # Gemini's JSON mode wraps a text response and does not receive our
+        # output schema. Give every lead the exact same named fields on input.
+        example = {"status": "ready", "summary": "分工概述",
+                   **{key: f"第 {i+1} 项的具体任务" for i,key in enumerate(fields_by_slot)}}
+        prompt += ("\n仅返回单个 JSON 对象，逐项填写具体任务，字段名和类型如下。"
+                   "不要输出数组、额外字段或代码块。\n" + json.dumps(example,ensure_ascii=False))
     schema_file = attempt / "schema.json"
     schema_file.write_text(json.dumps(schema), encoding="utf-8")
     prompt_file = attempt / "prompt.txt"
@@ -517,7 +523,8 @@ def invoke(
     reply = {"status": result["status"], "summary": result["summary"].strip()}
     if assignments:
         tasks=[result.get(f"task{i}") for i in range(assignments)]
-        if not all(isinstance(t,str) and t.strip() and len(t)<=3000 for t in tasks):
+        if set(result)!=set(schema["required"]) or not all(
+                isinstance(t,str) and t.strip() and len(t)<=3000 for t in tasks):
             raise ProviderError("主控未返回有效分工，尚未启动任何子任务。")
         reply["tasks"]=[t.strip() for t in tasks]
     return reply

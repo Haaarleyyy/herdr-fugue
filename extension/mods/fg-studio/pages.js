@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { openOverlay,theme,run } from "herdr";
-import { AGENTS, agentPicker, MODES, ROLES, PHASE, PROVIDERS, line, glyph, provider, clickable, button, gap, box, scroll, stamp, family, caption, presetName } from "./ui.js";
+import { AGENTS, LEADS, agentPicker, MODES, ROLES, PHASE, PROVIDERS, line, glyph, provider, clickable, button, gap, box, scroll, stamp, family, caption, presetName } from "./ui.js";
 
 const levels={"":"默认",low:"低",medium:"中",high:"高",xhigh:"极高",max:"最高"};
 const subhead = s => line(s,12,theme().dim).mt(13).mb(4).font_medium().flex_none();
@@ -58,6 +58,8 @@ function modelList(d) {
   const route=slot>=0?d.dispatch[slot]:k==="solo"?d.route:d.routes[k],f=family(d.data,route);
   const set=value=>{if(slot>=0)d.dispatch[slot]=value;else if(k==="solo") d.chooseRoute(value);else d.routes[k]=value;};
   const back=()=>{if(d.dispatch)d.page="chat";d.role=null;d.publish();};
+  const lead=!!d.dispatch&&slot<0;
+  const services=slot>=0?[route.split(":")[0]]:lead?LEADS:Object.keys(PROVIDERS);
   const options=d.data.models.filter(m=>m.backend===d.filter);
   return v_flex().flex_1().min_h(0).px(d.w<470?12:26).pb(14)
     .child(h_flex().items_center().pt(10).gap(5).flex_none()
@@ -65,9 +67,11 @@ function modelList(d) {
       .child(line(slot>=0?"子任务 "+(slot+1)+" 的模型":d.dispatch?"主控模型":k==="solo"?"对话模型":ROLES[k]+"模型",17).font_semibold())
       .child(gap()).child(button("select","完成","check",back,{strong:true})))
     .child(subhead("服务"))
-    .child(h_flex().gap(4).flex_none().children((d.dispatch?[route.split(":")[0]]:Object.keys(PROVIDERS)).map(b=>
-      button("filter-"+b,d.w<490&&b!==d.filter?"":PROVIDERS[b],provider(b,15),()=>d.filter=b,
-        {on:d.filter===b,tip:PROVIDERS[b]}))))
+    .child(h_flex().gap(4).flex_wrap().flex_none().children(services.map(b=>
+      button("filter-"+b,lead?AGENTS[b]:d.w<490&&b!==d.filter?"":PROVIDERS[b],provider(b,15),()=>{
+        if(lead)d.selectLead(b);
+        d.filter=b;
+      },{on:d.filter===b,tip:PROVIDERS[b],off:lead&&d.data.health.some(s=>s.cmd===b&&!s.ok)}))))
     .child(subhead("模型"))
     .child(scroll("model-list-"+d.filter).gap(1).children(options.map((m,i)=>
       choice("mdl"+i,f===m,()=>set(m.route)).child(line(m.title.split(" · ").pop(),13).flex_1()).child(checked(f===m)))))
@@ -83,7 +87,7 @@ export function models(d) {
   const roles=team?Object.keys(routes):["solo"];
   return v_flex().flex_1().min_h(0).px(d.w<490?12:24).pb(14)
     .child(scroll("config-scroll").items_center().child(v_flex().max_w(700).w_full().pb(14).flex_none()
-      .child(line(team?"模型配置":"对话模型",20).font_semibold().mt(12))
+      .child(line(team?"模型配置":d.dispatch?"主控模型":"对话模型",20).font_semibold().mt(12))
       .when(team,el=>el.child(subhead("快捷组合"))
         .child(h_flex().flex_wrap().gap(4).flex_none().children(d.data.presets.map(p=>{
           const name=p.name.split(" ").slice(1).join(" ");
@@ -94,7 +98,7 @@ export function models(d) {
         const route=k==="solo"?d.route:routes[k],f=family(d.data,route), b=route.split(":")[0];
         const level=f?.choices.find(o=>o.route===route)?.effort;
         return choice("role"+i,false,()=>{d.role=k;d.filter=b;})
-          .child(line(ROLES[k]||"当前模型",12.5,t.muted).w(d.w<440?56:74).flex_none())
+          .child(line(ROLES[k]||(d.dispatch?"主控模型":"当前模型"),12.5,t.muted).w(d.w<440?56:74).flex_none())
           .child(provider(b)).child(line(caption(d.data,route),13).flex_1().font_medium())
           .when(d.w>525,x=>x.child(line(PROVIDERS[b],12,t.dim)))
           .child(line(level?(levels[level]||level):"默认",12,t.muted)).child(glyph("chevron-right",13,t.dim)).tooltip(route);
@@ -109,7 +113,7 @@ export function models(d) {
       .when(!d.data.health.some(s=>s.ok),el=>el.child(line("请先安装并登录上方任一客户端。",12,t.muted).mt(10)))
       .when(d.data.health.some(s=>s.ok),el=>el
         .child(subhead(team?"用同一个客户端的默认模型完成所有阶段":"使用客户端默认模型"))
-        .child(h_flex().flex_wrap().gap(6).flex_none().children(d.data.health.filter(s=>s.ok&&(!d.dispatch||s.cmd==="codex")).map(s=>
+        .child(h_flex().flex_wrap().gap(6).flex_none().children(d.data.health.filter(s=>s.ok).map(s=>
           button("local-"+s.cmd,PROVIDERS[s.cmd],provider(s.cmd,14),()=>d.useLocal(s.cmd),
             {border:true,on:roles.every(k=>(k==="solo"?d.route:routes[k])===s.cmd+":default"),tip:"使用本机默认模型，不指定型号"})))))
       .child(h_flex().mt(8).items_center().gap(5).flex_none()

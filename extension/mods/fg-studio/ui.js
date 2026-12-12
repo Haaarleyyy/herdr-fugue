@@ -51,6 +51,7 @@ export const presetName = (data,routes) => data?.presets?.find(p=>Object.keys(p.
 export const family = (data,route) => data?.models?.find(m=>m.choices.some(c=>c.route===route));
 export const caption = (data,route) => family(data,route)?.title.split(" · ").pop() || route?.split(":").pop() || "请选择模型";
 
+export const LEADS=["codex","agy","claude","gemini"];
 export const AGENTS={codex:"Codex",claude:"Claude",gemini:"Gemini",agy:"AGY"};
 export function agentPicker(d) {
   const t=theme(), multi=!!d.parallel;
@@ -66,7 +67,7 @@ export function agentPicker(d) {
   };
   return h_flex().items_center().justify_center().gap(4).flex_wrap().flex_none().w_full()
     .child(option("team","协作",glyph("layers",16,d.mode==="team"?t.accent:t.muted),d.mode==="team","多模型协作 · 方案、实施、审核"))
-    .when(!d.detail,e=>e.child(option("dispatch","主控调度",glyph("sliders",15,d.dispatch?t.accent:t.muted),!!d.dispatch,"Codex 拆分任务，指定 Agent 并行处理，统一汇总")))
+    .when(!d.detail,e=>e.child(option("dispatch","主控调度",glyph("sliders",15,d.dispatch?t.accent:t.muted),!!d.dispatch,"自选主控分工与汇总，指定 Agent 并行处理")))
     .children(Object.keys(AGENTS).map(key=>{
       const on=!d.dispatch&&(multi?d.parallel.includes(key):d.mode!=="team"&&d.route?.split(":")[0]===key);
       const missing=d.data?.health?.some(s=>s.cmd===key&&!s.ok);

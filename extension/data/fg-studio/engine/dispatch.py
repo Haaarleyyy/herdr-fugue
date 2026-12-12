@@ -1,4 +1,4 @@
-"""Read-only Codex lead with a bounded roster of real Herdr Core children.
+"""Read-only user-selected lead with a bounded roster of real Herdr Core children.
 
 Desktop owns the lease. A single lead owns the conversation state. Only
 fixed worker entry points cross the terminal boundary, never model commands.
@@ -30,13 +30,12 @@ RULE = ("只读分析，不得改动文件、部署、调用其他 Agent 或执�
 
 
 def validate(route, roster):
-    if parse_route(route)[0] != "codex":
-        raise ValueError("主控需要选择 Codex")
+    # parse_route is the same four-client allowlist used by the provider adapter.
+    parse_route(route)
     if not isinstance(roster, list) or not 1 <= len(roster) <= 4:
         raise ValueError("请选择 1 至 4 个子任务")
     for child in roster:
-        if not isinstance(child, str) or parse_route(child)[0] not in ("agy","codex","claude","gemini"):
-            raise ValueError("子任务客户端无效")
+        parse_route(child)
     if not shutil.which("hc"):
         raise ValueError("主控调度需要 Herdr Core，请安装并确保本机能找到 hc。")
 
@@ -268,7 +267,7 @@ def execute(session, slot):
     try:
         save()
         if op=="restart":
-            roster = "\n".join(f"task{i} 分配给 {m['route']}" for i,m in enumerate(members))
+            roster = "\n".join(f"第 {i+1} 项（task{i}）分配给 {m['route']}" for i,m in enumerate(members))
             plan = ask(state["route"], f"你是主控。请按用户要求拆分互补、独立、可验证的只读子任务，每项不超过 3000 字。"
                        f"summary 简述分工，每个 task 字段填具体任务。不要代替子任务回答。\n{roster}\n用户要求：\n{state['task']}",len(members))
             for m, task in zip(members, plan["tasks"]):

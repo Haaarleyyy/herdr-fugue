@@ -67,7 +67,7 @@ export function stash(d) {
   const id=d.detail?.id||d.blank;
   if(!d.folder||!id)return;
   const key=draftKey(d.folder,id);
-  if(!d.input.value()&&!d.files.length){delete d.drafts[key];return;}
+  if(!d.input.value()&&!d.files.length&&!d.dispatch){delete d.drafts[key];return;}
   d.drafts[key]={id,folder:d.folder,blank:!d.detail,text:d.input.value(),files:[...d.files],
     mode:d.mode,route:d.route,routes:{...d.routes},gate:d.gate,source:d.source,token:d.detail?.token,
     dispatch:d.dispatch?[...d.dispatch]:null,parallel:d.parallel?[...d.parallel]:null,refs:[...(d.refs||[])],agents:{...d.agents}};

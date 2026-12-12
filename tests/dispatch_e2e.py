@@ -23,16 +23,29 @@ if n=='codex':
     assert arg('--sandbox')=='read-only'
     p=sys.stdin.read()
     fields=json.loads(Path(arg('--output-schema')).read_text())['required']
-    for k in fields:
-        if k.startswith('task'):
-            out[k]='Check '+k if not Path('invalid').exists() else ''
-    if 'task0' not in fields and '你是主控' in p:
-        Path('summary-input').write_text(p)
-        out['summary']='merged'
-    Path(arg('-o')).write_text(json.dumps(out))
 else:
     p=arg('-p')
     assert 'plan' in a
+    if n=='agy': fields=json.loads(Path(arg('--json-schema')).read_text())['required']
+    elif n=='claude': fields=json.loads(arg('--json-schema'))['required']
+    else:
+        assert '--json-schema' not in a
+        fields=None
+route=n+':'+(arg('--model') if '--model' in a else 'default')
+if '你是主控。请按用户要求拆分' in p:
+    example=json.loads(p.splitlines()[-1])
+    assert not fields or set(example)==set(fields)
+    assert 'task0' in example
+    for k in example:
+        if k.startswith('task'):
+            out[k]='Check '+k if not Path('invalid').exists() else ''
+    if Path('extra').exists():out['task9']='unrequested'
+    Path('planned-by').write_text(route)
+elif '你是主控。按原始需求汇总' in p:
+    Path('summary-input').write_text(p)
+    Path('merged-by').write_text(route)
+    out['summary']='merged'
+else:
     if n=="agy":
         print(json.dumps(dict(event='step_update',step_type='tool',step_index=0,tool_name='batch_search',tool_info=dict(parameters=dict(queries=["hidden terms"])))),flush=True)
         print(json.dumps(dict(event='step_update',step_type='thinking',thinking="internal data")),flush=True)
@@ -41,9 +54,10 @@ else:
     while Path(n+'.hold').exists() and time.time()<end: time.sleep(.05)
     if Path(n+'.fail').exists():sys.exit(2)
     if '你好子任务' in p: out['summary']='answer!'
-    if n=='agy': print(json.dumps({'event':'result','result':{'status':'SUCCESS','structured_output':out}}))
-    if n=='claude':print(json.dumps({'result':out}))
-    if n=='gemini':print(json.dumps({'response':json.dumps(out)}))
+if n=='codex':Path(arg('-o')).write_text(json.dumps(out))
+if n=='agy':print(json.dumps({'event':'result','result':{'status':'SUCCESS','structured_output':out}}))
+if n=='claude':print(json.dumps({'structured_output':out,'result':'structured'}))
+if n=='gemini':print(json.dumps({'response':json.dumps(out)}))
 '''
 def check(tmp):
     bin=tmp/'bin';bin.mkdir()
@@ -57,9 +71,9 @@ def check(tmp):
         key=uuid.uuid4().hex
         write(ws.data/(key+'.json'),args)
         return ws.request(key)
-    def start(*agents):
+    def start(*agents,lead='codex:default'):
         nonlocal run
-        item=request(action='start',route='codex:default',mode='ask',delegates=[k+':default' for k in agents],text='测试读文件')
+        item=request(action='start',route=lead,mode='ask',delegates=[k+':default' for k in agents],text='测试读文件')
         run=item['run']
     run=''
     def ctrl(op,index=0):
@@ -125,6 +139,37 @@ def check(tmp):
     request(action='stop',key=s['job']['key'],id=run)
     d=done()
     assert d['stage']=='dispatch' and d['dispatch']['members'][0]['status']=='stopped'
+    (proj/'agy.hold').unlink()
+    try:start('agy',lead='unknown:default')
+    except ValueError:pass
+    else:raise AssertionError('unknown lead')
+    # Exercise model selection and follow-ups without a Codex prerequisite.
+    (bin/'hc').symlink_to(hc)
+    os.environ['PATH']=os.pathsep.join([str(bin),str(Path(sys.executable).parent),'/usr/bin','/bin'])
+    for lead in ('codex:test-model','agy:test-model@high','claude:test-model','gemini:test-model'):
+        if lead.startswith('agy:'):
+            (bin/'codex').unlink()
+            assert not shutil.which('codex')
+        start('agy','gemini',lead=lead)
+        d=done()
+        assert d['stage']=='complete' and d['route']==lead
+        assert [m['task'] for m in d['dispatch']['members']]==['Check task0','Check task1']
+        for marker in ('planned-by','merged-by'):
+            assert (proj/marker).read_text()==lead.split('@')[0]
+            (proj/marker).unlink()
+        ctrl('ask',0)
+        d=done()
+        assert d['dispatch']['members'][0]['messages'][-1]['text']=='answer!'
+        assert d['route']==lead and d['messages'][-1]['route']==lead
+        ctrl('merge')
+        assert done()['messages'][-1]['text']=='merged'
+        assert (proj/'merged-by').read_text()==lead.split('@')[0] and 'answer!' in (proj/'summary-input').read_text()
+        print('lead verified',lead,flush=True)
+    (proj/'extra').touch()
+    (proj/'agy.entered').unlink()
+    start('agy',lead='gemini:default')
+    d=done()
+    assert d['stage']=='dispatch' and not (proj/'agy.entered').exists()
     assert not (proj/'.herdr-flow').exists()
     print('DISPATCH PASS',flush=True)
 if not hc:sys.exit("需要 Herdr Core（hc）")
