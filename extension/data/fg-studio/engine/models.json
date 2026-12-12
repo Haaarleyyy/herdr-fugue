@@ -1,0 +1,7 @@
+{
+  "plan": "agy:default",
+  "build": "codex:default",
+  "review": "agy:default",
+  "solve": "agy:default",
+  "fallback": "codex:default"
+}

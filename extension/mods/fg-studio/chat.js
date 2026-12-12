@@ -1,0 +1,146 @@
+import { roster, dispatchBoard } from "./dispatch.js";
+import { questionPanel } from "./question.js";
+import { activityPanel } from "./activity.js";
+import { div } from "gpui-kit";
+import { h_flex, v_flex, TextView, Textarea } from "gpui-base";
+import { theme, run, notify } from "herdr";
+import { AGENTS,agentPicker,MODES, ROLES, PHASE, line, glyph, provider, clickable, button, gap, logo, scroll, elapsed, leaf, presetName, caption } from "./ui.js";
+
+const starters=[
+  ["book","了解项目","ask","请梳理这个项目的用途、目录结构和启动方式，指出最值得先读的三个文件。"],
+  ["spark","检查改动","ask","请审查当前项目中还未提交的修改，按影响程度列出问题、位置和建议的验证方法。"],
+  ["flask","补充测试","team","请找出项目里最缺少测试的关键逻辑，提出最小的补测方案和验收标准。"]
+];
+const phaseName=(d,role)=>d.detail?.mode==="ask"?"分析":d.detail?.mode==="edit"?"修改":({plan:"制定方案",build:"实施",review:"审核",solve:"处理疑难",fallback:"进行备用审核"})[role]||"准备";
+function message(d,m,i) {
+  const t=theme(), user=m.role==="user";
+  const copy=button("copy"+i,"","copy",c=>{c.write_to_clipboard(m.text);notify({title:"已复制",timeout:1300});},{tip:"复制消息",i:13,h:24});
+  if(user)return h_flex().justify_end().w_full().items_center().gap(4).flex_none().child(copy)
+    .child(div().rounded(15).bg(t.chrome).max_w(Math.max(160,Math.min(590,d.w-125))).px(15).py(11)
+      .text_size(14).line_height("22px").child(m.text));
+  const n=d.detail.messages.slice(0,i+1).filter(x=>x.role==="plan").length;
+  const role=(ROLES[m.role]||"回复")+(m.role==="plan"?"  ·  第 "+n+" 版":"");
+  const tag=({approved:"已确认",automatic:"自动实施",feedback:"已修订",cancelled:"已取消"})[m.decision];
+  return v_flex().flex_none().w_full().gap(8)
+    .child(h_flex().h(25).flex_none().items_center().gap(7).child(provider(m.route.split(":")[0],17))
+      .child(line(caption(d.data,m.route),13).font_semibold()).child(line(role,12,t.dim))
+      .when(!!tag,el=>el.child(line(tag,11,t.dim))).child(gap()).child(copy))
+    .child(TextView.markdown("msg-"+d.detail.id+"-"+i,m.text).raw_html(false).selectable(true).w_full().text_size(14));
+}
+function progress(d) {
+  const t=theme(), j=d.job;
+  return h_flex().items_center().gap(9).flex_none().h(45)
+    .child(glyph("spinner",16,t.accent).spin(920)).child(line(d.stopping?"正在停止":j.queued?"排队中 · 等待同项目任务结束":"正在"+phaseName(d,j.stage),13,t.muted))
+    .when(Boolean(j.route)&&d.w>460,el=>el.child(line(caption(d.data,j.route),12,t.dim)))
+    .child(line(elapsed(j.started||j.at),12,t.dim)).child(gap())
+    .child(button("stop","停止","stop",c=>d.request("stop",c),{off:d.pending||d.stopping,border:true}));
+}
+function gate(d) {
+  const t=theme(),waiting=d.input.value().trim()||d.files.length;
+  return h_flex().h(40).mb(6).flex_none().items_center().gap(6)
+    .child(glyph("circle-check",16,t.accent)).child(line(d.cancelling?"确认取消任务？":waiting?"发送后将修订方案":"等待你确认",13).font_medium())
+    .child(gap())
+    .when(!d.cancelling,el=>el.child(button("cancel","取消任务",null,()=>d.cancelling=true,{danger:true}))
+      .child(button("approve","确认实施","check",c=>d.request("approve",c),{strong:true,off:!!waiting||d.pending||d.loading,tip:"按这版方案开始修改代码"})))
+    .when(d.cancelling,el=>el.child(button("keep","继续讨论",null,()=>d.cancelling=false))
+      .child(button("cancel-ok","确认取消",null,c=>d.request("cancel",c),{danger:true,border:true,off:d.pending})));
+}
+function composer(d,action) {
+  const t=theme(),feedback=action==="feedback",team=d.mode==="team",narrow=d.w<565, tiny=d.w<420;
+  const name=team?presetName(d.data,d.routes):caption(d.data,d.route);
+  const multi=!!d.parallel, selected=d.route?.split(":")[0];
+  const disabled=!d.input.value().trim()||d.pending||d.loading||d.busy()||(multi&&d.parallel.length<2)||!!d.dispatch&&(!d.dispatch.length||d.missing().length||d.data?.core===false);
+  const handoff=d.detail?.mode!=="team"&&action==="follow"&&team;
+  const solo=!!d.detail&&!team&&action==="reply";
+  const send=feedback?"发送意见":["follow","reply"].includes(action)?"继续对话":"发送任务";
+  return v_flex().flex_none().w_full().gap(6)
+    .when(feedback,el=>el.child(gate(d)))
+    .when(team&&!feedback&&(!!d.refs?.length||handoff),el=>el.child(h_flex().flex_wrap().gap(5).items_center()
+      .when(handoff,x=>x.child(line("将当前对话交给协作",12,t.muted).pl(7)))
+      .children((d.refs||[]).map((id,i)=>{
+        const row=d.data.items.find(r=>r.id===id);
+        const label=row?(AGENTS[row.agent]||"协作")+" · "+row.title.slice(0,9):"引用已失效";
+        return button("cited"+i,label,"x",()=>d.refs=d.refs.filter(x=>x!==id),{tip:"移除引用 · "+(row?.title||""),on:true,h:25});
+      }))))
+    .when(d.files.length, el=>el.child(h_flex().id("refs").gap(5).flex_wrap().max_h(67).overflow_y_scrollbar().mode("hover").children(d.files.map((f,i)=>
+      button("ref"+i,leaf(f).slice(0,20),"x",()=>d.files.splice(i,1),{on:true,tip:"移除 "+f,h:26})))))
+    .child(v_flex().flex_none().w_full().rounded(19).border_1().border_color(t.input).bg(t.background).p(10).gap(5)
+      .child(div().px(5).pt(2).w_full().child(Textarea.new(d.input).w_full()
+        .h(action==="start"&&d.h>390?65:44).text_size(14.5).text_color(t.foreground)))
+      .child(h_flex().items_center().gap(tiny?1:4).flex_none().h(33)
+        .child(button("attach","","plus",()=>d.extras=!d.extras,{i:18,tip:"添加文件或粘贴",on:d.extras,round:true}))
+        .when(multi,el=>el.child(line("已选 "+d.parallel.length+" 个 Agent",12,t.muted)))
+        .when(!!d.dispatch,el=>el.child(line("只读调度  ·  "+d.dispatch.length+" 个子任务",12,t.muted)))
+        .when(!feedback&&!multi&&!d.dispatch,el=>el
+          .when(!!d.detail||!team,x=>x.child(button("mode",tiny?"":team?"协作":MODES[d.mode],team?"layers":d.mode==="ask"?"comment":"pen",c=>d.go("modes",c),{arrow:!tiny,tip:"选择 Agent 与工作方式"})))
+          .child(button("pick-model",tiny?name.slice(0,7):narrow?name.slice(0,13):name.slice(0,24),team?"layers":provider(selected,14),c=>{
+            d.go("models",c);
+            if(!team){d.role="solo";d.filter=selected;}
+          },{arrow:true,tip:team?"配置协作模型":AGENTS[selected]+" · 选择模型和推理强度"}))
+          .when(team,x=>x.child(button("references",narrow?"":"引用对话","comment",c=>d.go("references",c),{tip:"将其他对话的结果交给协作",on:!!d.refs?.length})))
+          .when(solo,x=>x.child(button("handoff",narrow?"":"交给协作","layers",c=>d.handoff(c),{tip:"带着这段对话继续协作，可再引用其他结果"}))))
+        .when(feedback,el=>el.child(line(tiny?"讨论方案":"输入修改意见或追问",12,t.dim)))
+        .child(gap())
+        .when(team&&!feedback,el=>el.child(button("gate",narrow?"":d.gate?"先确认方案":"自动实施",d.gate?"circle-check":"spark",
+          ()=>d.gate=!d.gate,{color:d.gate?t.muted:"#B97717",tip:d.gate?"先确认方案 · 点击切换自动实施":"自动实施 · 点击改为先确认方案"})))
+        .child(button("send",feedback&&!tiny?"发送意见":"","send",c=>d.request(action,c),{tip:multi?"分别发送给所选 Agent":send,round:true,strong:true,i:18,h:32,off:disabled}))))
+    .when(d.extras,el=>el.child(h_flex().gap(6).items_center().flex_none()
+      .child(button("files","引用本机文件","clip",c=>d.attach(c),{border:true,tip:"将本机文件路径随消息发送给模型"}))
+      .child(button("paste","粘贴文本","paste",c=>{
+        const s=c.read_from_clipboard();if(s)d.input.replace(s);else notify({title:"剪贴板里没有文本"});d.extras=false;
+      },{border:true}))))
+    .when(multi,el=>el.child(div().pl(9).text_size(12).text_color(t.muted).child("勾选 2 至 4 个 Agent，同一条消息会分别发到独立的只读对话。")))
+    .when(!feedback&&(d.mode==="edit"||team&&!d.gate||team&&narrow),el=>el.child(line(team&&d.gate?"方案确认后再实施":"发送后可直接修改项目文件",11.5,t.dim).pl(10)));
+}
+function home(d) {
+  const t=theme();
+  return scroll("home").px(d.w<485?14:30).items_center()
+    .child(div().flex_1().min_h(8))
+    .child(v_flex().w_full().max_w(685).items_center().flex_none().gap(d.h>440?21:12)
+      .child(h_flex().items_center().gap(11).flex_none().child(logo(32))
+        .child(line("今天想做什么？",d.w<410?22:26).font_semibold()))
+      .child(v_flex().w_full().gap(11).flex_none().child(agentPicker(d)).when(!!d.dispatch,e=>e.child(roster(d))).child(composer(d,"start")))
+      .when(d.missing().length>0,el=>el.child(button("setup","缺少所选客户端，配置本机模型","sliders",c=>d.go("models",c),{border:true})))
+      .child(h_flex().items_center().justify_center().flex_wrap().gap(8)
+        .children(starters.map(([icon,label,mode,text],i)=>button("starter"+i,label,icon,()=>{
+          if(d.input.value().trim()){d.input.set_value(d.input.value()+"\n"+text);}
+          else {d.input.set_value(text);}
+          d.input.focus();
+        },{border:true,round:true,h:31,tip:text})))))
+    .child(div().flex_1().min_h(15)).child(div().h(d.h>460?40:6).flex_none());
+}
+export function chat(d) {
+  const t=theme(),v=d.detail,live=d.live();
+  if(!v&&!live)return home(d);
+  if(v?.dispatch&&!(v.stage==="complete"&&d.mode==="team"&&!live))return dispatchBoard(d);
+  const status=v?.stage, team=v?.mode==="team", done=status==="complete"||status==="cancelled";
+  const waiting=!live&&["input","paused"].includes(status);
+  const foot=live?progress(d):waiting?questionPanel(d):status==="confirm"?composer(d,"feedback"):
+    status==="complete"?composer(d,team||d.mode==="team"?"follow":"reply"):h_flex().gap(6).h(45).items_center().flex_none()
+      .child(line(PHASE[status]||"任务已中断",13,t.muted)).child(gap())
+      .when(!done,el=>el.child(button("fix-models","更换模型",null,c=>d.go("models",c),{border:true}))
+        .child(button("resume","继续任务","chevron-right",c=>d.request("resume",c),{strong:true,off:d.pending||d.busy()||d.loading})))
+      .when(done,el=>el.child(button("next","新对话","square-pen",c=>d.newChat(c),{strong:true})));
+  return v_flex().flex_1().min_h(0).px(d.w<480?12:24).pb(15).items_center()
+    .when(!!v?.dispatch&&!live,el=>el.child(h_flex().w_full().max_w(790).flex_none()
+      .child(button("to-board","返回主控调度","chevron-left",()=>{d.mode="ask";d.publish();},{h:25,size:12}))))
+    .when(!!v?.origin,el=>el.child(h_flex().w_full().max_w(790).flex_none()
+      .child(button("to-origin","回到主控对话","chevron-left",c=>d.open(v.origin,c),{h:25,size:12}))))
+    .when(Boolean(v?.parent),el=>el.child(h_flex().w_full().max_w(790).items_center().flex_none()
+      .child(button("previous","上一轮对话","chevron-left",c=>d.open(v.parent,c),{h:25,size:12}))))
+    .when(team,el=>el.child(h_flex().w_full().max_w(790).px(5).h(30).flex_none().gap(7).items_center()
+      .children(["plan","build","review"].map((role,i)=>{
+        const seen=v.messages.some(m=>m.role===role||(role==="review"&&m.role==="fallback"));
+        const active=live ? (d.job.stage||status) : v?.question?.role||status;
+        const on=(role===active || role==="review"&&active==="fallback" || role==="build"&&active==="solve" || role==="plan"&&active==="confirm")&&!done;
+        return h_flex().gap(5).items_center().flex_none()
+          .when(i>0,x=>x.child(glyph("chevron-right",11,t.dim)))
+          .child(glyph(seen&&!on?"circle-check":"square",13,on?t.accent:seen?"#219669":t.dim))
+          .child(line(role==="plan"?"方案":role==="build"?"实施":"审核",12,on?t.foreground:t.muted));
+      })).child(gap()).child(line(live?"运行中":PHASE[status]||"待继续",12,t.muted))))
+    .child(scroll("thread").w_full().max_w(790).track_scroll(d.scroll).gap(22).pt(14).pb(25)
+      .children((v?.messages||[]).map((m,i)=>message(d,m,i)))
+      .when(!v&&!!d.pendingText,el=>el.child(message(d,{role:"user",text:d.pendingText},0)))
+      .when(!!d.job.notice&&d.job.run===v?.id,el=>el.child(line(d.job.notice,12,t.muted))))
+    .child(v_flex().flex_none().w_full().max_w(790).pt(6).when(!d.job.queued&&(!waiting||d.h>570),el=>el.child(activityPanel(d))).child(foot));
+}

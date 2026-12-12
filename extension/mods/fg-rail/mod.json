@@ -1,0 +1,55 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "赋格 · 工作台",
+      "command": "fg-rail.desk",
+      "words": "赋格 desktop chat"
+    },
+    {
+      "title": "在当前项目中新建对话",
+      "command": "fg-rail.desk-new",
+      "words": "赋格 desktop chat"
+    },
+    {
+      "title": "添加项目或新建文件夹…",
+      "command": "fg-rail.desk-add",
+      "words": "新建项目 文件夹 project folder"
+    },
+    {
+      "title": "打开项目…",
+      "command": "fg-rail.desk-folder",
+      "words": "赋格 desktop chat"
+    },
+    {
+      "title": "新建项目空间…",
+      "command": "fg-rail.desk-space",
+      "words": "赋格 desktop chat"
+    },
+    {
+      "title": "模型用量",
+      "command": "fg-rail.usage",
+      "words": "用量 额度 quota usage model"
+    },
+    {
+      "title": "模型调用统计",
+      "command": "fg-rail.usage-stats",
+      "words": "CC Switch tokens"
+    },
+    {
+      "title": "刷新模型用量",
+      "command": "fg-rail.usage-refresh",
+      "words": "quota refresh"
+    },
+    {
+      "title": "近 7 天模型用量",
+      "words": "usage week",
+      "command": "fg-rail.usage-week"
+    },
+    {
+      "title": "Gemini 额度速览",
+      "words": "quota",
+      "command": "fg-rail.usage-quick"
+    }
+  ]
+}

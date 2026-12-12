@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <defs>
+    <linearGradient id="voice" x1="0" y1="1" x2=".62" y2="0">
+      <stop stop-color="#8B49E8"/>
+      <stop offset=".55" stop-color="#565BEA"/>
+      <stop offset="1" stop-color="#3475EF"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#voice)" d="M8.6 2H13l-2.1 15.7C10.5 20.6 8 22.5 5 22.5c-2.3 0-3.9-1.4-3.7-3.5.2-2.7 3-4.7 5.7-4.7Z"/>
+  <path fill="#3378EC" d="M9.7 8.4h10.2L17 12.6H9.1Z"/>
+  <path fill="#06ACB6" d="M8.6 2H23l-3 4.2H8.05Z"/>
+</svg>

@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+# Append common local CLI locations (AGY, NVM Codex/Claude, OpenCodex, Homebrew) as fallbacks
+# so Herdr Desktop GUI launches resolve binaries even without an interactive login shell,
+# while preserving any explicitly prepended PATH entries.
+append_path() {
+    if [ -d "$1" ]; then
+        case ":${PATH-}:" in
+            *":$1:"*) ;;
+            *) PATH="${PATH:+$PATH:}$1" ;;
+        esac
+    fi
+}
+
+append_path "$HOME/.local/bin"
+append_path "$HOME/.opencodex-desktop/bin"
+if [ -d "$HOME/.nvm/versions/node" ]; then
+    latest_node=$(ls -1d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | tail -n 1 || true)
+    if [ -n "$latest_node" ]; then
+        append_path "$latest_node"
+    fi
+fi
+append_path "$HOME/.volta/bin"
+append_path "$HOME/.bun/bin"
+append_path "$HOME/.npm-global/bin"
+append_path "$HOME/miniforge3/bin"
+append_path "/opt/homebrew/bin"
+append_path "/usr/local/bin"
+export PATH
+
+for py in "/opt/homebrew/bin/python3" "/usr/local/bin/python3" "$HOME/.local/bin/python3" "$HOME/.local/share/uv/python/"*/bin/python3 "$HOME/miniforge3/bin/python3" "$HOME/.pyenv/versions/"*/bin/python3 /Library/Frameworks/Python.framework/Versions/*/bin/python3 "$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3" python3; do
+    if "$py" -I -B -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        if [ "${1-}" = --probe ]; then
+            exec "$py" -I -B -c 'import sys; print(sys.executable)'
+        fi
+        if [ "${1-}" = usage-helper ]; then
+            shift
+            exec "$py" -I -B "$here/../../../mods/fg-rail/usage.py" "$@"
+        fi
+        if [ "${1-}" = desktop ]; then
+            shift
+            exec "$py" -B "$here/desktop.py" "$@"
+        fi
+        exec "$py" -B "$here/workflow.py" "$@"
+    fi
+done
+echo '运行工作流需要 Python 3.10 或更高版本。' >&2
+exit 1
