@@ -21,6 +21,7 @@ import workflow as wf
 import questions
 import dispatch
 import orchestra
+import research
 from activity import Activity, saved_activity
 from aris_bridge import FileLock, LockBusy, read, write
 from catalog import PRESETS, check_cli_health, discover_models, parse_route, symphony_families_for_role
@@ -245,7 +246,7 @@ class Workspace:
             raise ValueError("记录格式异常")
         if mode == "orchestra":
             orchestra.validate_config(state["config"])
-            return orchestra.detail_payload(state, run, version(state), hidden)
+            return dict(orchestra.detail_payload(state, run, version(state), hidden), research=research.info(state))
         if mode == "team":
             wf.validate(state["routes"])
         else:
@@ -274,7 +275,7 @@ class Workspace:
                         messages.append(dict(role="user", text=h[key]))
         if not isinstance(messages, list) or any(not isinstance(m.get("text"),str) or not isinstance(m.get("role"),str) for m in messages):
             raise ValueError("消息格式异常")
-        return dict(id=run, mode=mode, messages=messages, question=state.get("pending_question"), parent=None if state.get("parent") in hidden else state.get("parent"), stage=state["next"], token=version(state),
+        return dict(id=run, mode=mode, research=research.info(state), messages=messages, question=state.get("pending_question"), parent=None if state.get("parent") in hidden else state.get("parent"), stage=state["next"], token=version(state),
                     origin=None if state.get("origin_run") in hidden else state.get("origin_run"),
                     dispatch=state.get("dispatch"), routes=state.get("routes"), route=state.get("route"), gate=True if state["next"]=="complete" else state.get("plan_gate", True))
 
@@ -289,7 +290,7 @@ class Workspace:
             run = selected.get("run", "")
         job = next((j for j in jobs if j.get("run")==run), {}) if run else next(iter(active or jobs), {})
         result = dict(job=job, jobs=active, items=self.records(hidden), trash=trash, jobPath=str(self.job),
-                      data=str(self.data), nonce=uuid4().hex, folder=str(self.project))
+                      data=str(self.data), nonce=uuid4().hex, labNonce=uuid4().hex, folder=str(self.project))
         notices = []
         if run in hidden:
             run = ""
@@ -515,6 +516,7 @@ class Workspace:
                 state.update(dispatch=dispatch.initial(req["delegates"], req.get("rounds", 1)), next="dispatch")
             if req.get("batch"):
                 state["batch"]=req["batch"]
+        research.freeze(self, req, state)
         file = self.state_file(run)
         file.parent.mkdir(parents=True, exist_ok=False)
         write(file, state)
@@ -550,6 +552,8 @@ class Workspace:
         finally:
             path.unlink(missing_ok=True)
         action = req["action"]
+        if action == "lab":
+            return research.get_desk(self, req)
         if action == "save":
             guarded(self.data, "models.json")
             prefs = read(guarded(self.data, "preferences.json"), {})
@@ -712,7 +716,7 @@ class Worker:
             statuses.extend(questions.QUESTIONS)
             output = ("完成用 done。只输出 JSON。先核对工作区，保留进度，不重复执行已做的操作。"
                       + questions.RULES + questions.WRITE_RULES + grant)
-        prompt = (f"你是本地项目助手。{rule}\n{state.get('prior_context', '')}之前的对话（供参考）：\n{previous}\n"
+        prompt = (research.context(state, role, route) + f"你是本地项目助手。{rule}\n{state.get('prior_context', '')}之前的对话（供参考）：\n{previous}\n"
                   f"用户最新消息：\n{state['messages'][-1]['text']}\n"
                   f"{output}")
         attempt = file.parent / uuid4().hex

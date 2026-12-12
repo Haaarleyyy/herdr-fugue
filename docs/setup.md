@@ -1,6 +1,6 @@
 # 安装与排错
 
-[返回首页](../README.md) · [八个场景与提示词](guide.md)
+[返回首页](../README.md) · [九个场景与提示词](guide.md)
 
 ## 准备环境
 
@@ -19,15 +19,17 @@
 
 ## 从源码安装
 
-**用鼠标下载**　打开[仓库首页](https://github.com/Haaarleyyy/herdr-fugue)，点 **Code → Download ZIP**。解压后保留完整的目录结构。确认源码来源可信后，在 macOS 允许的情况下双击 `install.command`。若设备管理策略禁止运行，请遵守本机限制。
+**用鼠标下载**　打开[2.0.0 试用分支](https://github.com/Haaarleyyy/herdr-fugue/tree/feature/2.0.0)，点 **Code → Download ZIP**。解压后保留完整的目录结构。确认源码来源可信后，在 macOS 允许的情况下双击 `install.command`。若设备管理策略禁止运行，请遵守本机限制。
 
 **用 Git 下载**　已安装 Git 和 Python 3.10+ 时，可以在终端运行：
 
 ```sh
-git clone https://github.com/Haaarleyyy/herdr-fugue.git
-cd herdr-fugue
+git clone --branch feature/2.0.0 https://github.com/Haaarleyyy/herdr-fugue.git herdr-fugue-2
+cd herdr-fugue-2
 python3 manage.py install
 ```
+
+已有公共 1.7 版的用户请先保存草稿、等待任务结束。两个版本使用同一套 fg- 组件，安装会备份并更新它们。要退回稳定版，请从 main 的干净副本重新安装，保留重要记录的备份。请避免用旧版本继续运行 2.0 的研究任务。
 
 两个入口使用相同的源码安装逻辑。安装脚本把扩展写入当前用户的 Herdr 配置目录，不需要管理员权限。默认位置为 `~/.config/herdr-app`。如果你为 Herdr 设置了 `HERDR_APP_HOME`，安装时请使用相同的环境变量。
 

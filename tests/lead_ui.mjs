@@ -21,10 +21,11 @@ const ctx = vm.createContext({
   TextView:{markdown:element}, activityPanel:element,
   writeTextFile:async (_, body)=>{request = JSON.parse(body);}
 });
-const modules = ["ui","orchestra","question","workspace","dispatch","pages","main"].map(name =>
+const modules = ["ui","orchestra","lab","question","workspace","dispatch","pages","main"].map(name =>
   readFileSync(new URL("../extension/mods/fg-studio/"+name+".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,""));
 modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
+modules[2] = "Object.assign(this, (()=>{" + modules[2] + "\nreturn {lab,initLab,openLab,emptyResearch,researchRequest,researchStrip}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
 function studio(installed) {
@@ -133,3 +134,91 @@ assert.equal(request.action,"allow_once");
 assert.equal(request.questionId,"question");
 assert.equal(request.token,"revision");
 console.log("Verified Orchestra configuration, mode switching and per-question consent.");
+
+function editable(){
+  let text="";
+  return {on(){},focus(){},set_value(v){text=v;},value(){return text;}};
+}
+ctx.TextareaState=ctx.InputState={new:editable};
+ctx.notify=()=>{};
+const desk=studio(agents);
+ctx.initLab(desk);
+desk.folder="/demo";
+desk.input=editable();
+desk.input.set_value("Compare the two groups");
+desk.data.orchestra=band.data.orchestra;
+desk.data.nonce="normal";
+desk.data.labNonce="independent";
+desk.data.data="/test";
+desk.lab={
+  skills:[{id:"design",name:"Design",desc:"Check",version:"1",sha:"abc",enabled:true,globalEnabled:false,override:true},
+          {id:"data",name:"Data",desc:"Audit",version:"2",sha:"def",enabled:true,globalEnabled:true}],
+  templates:[{id:"example",name:"Study",text:"Try this",workers:[{id:"study",name:"Design",kind:"research",writable:false}],
+              bindings:{"worker:study":["design"]},goal:"Review",rounds:2}],
+  notes:[{id:"n1",at:1700000000,title:"Observation",text:"Results",file:"results.csv",status:"数值一致",kind:"实验",support:"待核实"}]
+};
+desk.bridge=async (op,nonce,folder)=>{
+  if(request.action==="lab"){
+    assert.equal(nonce,"independent");
+    assert.equal(folder,desk.folder);
+    return desk.lab;
+  }
+  assert.equal(nonce,"normal");
+  return {run:"test"};
+};
+function labClick(id){
+  buttons.clear();
+  ctx.lab(desk);
+  assert(buttons.has("fg-"+id),id);
+  buttons.get("fg-"+id)({},cx);
+}
+click(desk,"add-child-claude");
+desk.selection.bindings={"child:0":["data"],"child:1":["design"]};
+click(desk,"remove-child0");
+assert.equal(desk.selection.bindings["child:0"][0],"design");
+assert.equal(desk.selection.bindings["child:1"],undefined);
+desk.pickAgent("team",cx);
+assert.equal(ctx.researchRequest(desk),null);
+labClick("use-recipe-0");
+assert.equal(desk.mode,"orchestra");
+assert.equal(desk.input.value(),"Compare the two groups\n\nTry this");
+assert.equal(desk.orchestra.plan_debate_rounds,2);
+desk.lab.templates[0].text="Check again";
+labClick("use-recipe-0");
+assert.equal(desk.input.value(),"Compare the two groups\n\nCheck again");
+assert.equal(ctx.researchRequest(desk).bindings["worker:study"][0],"design");
+labClick("lab-tab-skills");
+await pending;
+assert(!desk.labError,desk.labError);
+labClick("lab-scope-global");
+labClick("lab-disable0");
+await pending;
+assert.equal(request.scope,"global");
+assert.equal(request.value,true);
+labClick("lab-attach1");
+assert.equal(ctx.researchRequest(desk).bindings.all[0],"data");
+labClick("lab-tab-evidence");
+await pending;
+labClick("new-note");
+for(const [k,v] of Object.entries({title:"Check",text:"Compare",file:"results.csv",column:"score",row:"2",expected:"0.86"}))
+  desk.labForm[k].set_value(v);
+labClick("save-note");
+await pending;
+assert(!desk.labError,desk.labError);
+assert.equal(request.op,"note");
+assert.equal(request.expected,"0.86");
+assert.equal(desk.labFormOpen,false);
+labClick("lab-cite0");
+labClick("desk-back");
+desk.request("start",cx);
+await pending;
+assert(!desk.error,desk.error);
+desk.blank="draft-id";
+desk.drafts={};
+ctx.stash(desk);
+assert.equal(Object.keys(desk.drafts).length,0);
+assert.equal(request.research.versions.design,"abc");
+assert.equal(request.research.versions.data,"def");
+assert.equal(request.research.notes[0],"n1");
+assert.equal(request.gate,true);
+console.log("Verified research desk, skill scopes, role isolation, notes, evidence and template submission.");

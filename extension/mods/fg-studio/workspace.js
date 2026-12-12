@@ -1,5 +1,6 @@
 import { shared, setShared, focused, notify } from "herdr";
 import { leaf } from "./ui.js";
+import { emptyResearch, resetLab } from "./lab.js";
 import { cloneOrchestra } from "./orchestra.js";
 
 const KEY="fg-studio.projects";
@@ -68,9 +69,11 @@ export function stash(d) {
   const id=d.detail?.id||d.blank;
   if(!d.folder||!id)return;
   const key=draftKey(d.folder,id);
-  if(!d.input.value()&&!d.files.length&&!d.dispatch&&!(d.mode==="orchestra"&&!d.detail)){delete d.drafts[key];return;}
+  // The server has allocated a run for this draft, including its research snapshot.
+  if(!d.detail&&d.follow&&d.job?.run&&!d.input.value()&&!d.files.length){delete d.drafts[key];return;}
+  if(!d.input.value()&&!d.files.length&&!d.dispatch&&!d.selection?.notes?.length&&!Object.keys(d.selection?.bindings||{}).length&&!(d.mode==="orchestra"&&!d.detail)){delete d.drafts[key];return;}
   d.drafts[key]={id,folder:d.folder,blank:!d.detail,text:d.input.value(),files:[...d.files],
-    mode:d.mode,route:d.route,routes:{...d.routes},orchestra:cloneOrchestra(d.orchestra),gate:d.gate,source:d.source,token:d.detail?.token,
+    selection:d.selection,mode:d.mode,route:d.route,routes:{...d.routes},orchestra:cloneOrchestra(d.orchestra),gate:d.gate,source:d.source,token:d.detail?.token,
     dispatch:d.dispatch?[...d.dispatch]:null,dispatchRounds:d.dispatchRounds||1,parallel:d.parallel?[...d.parallel]:null,refs:[...(d.refs||[])],agents:{...d.agents}};
 }
 
@@ -91,6 +94,8 @@ export function restore(d, detail, target) {
   }
   if(changed) {
     stash(d);
+    if(switchFolder)resetLab(d);
+    d.selection=emptyResearch();
     d.traceKey=null;d.tracePosition=null;
     d.folder=dest;d.detail=detail;d.blank=blank;
     const key=draftKey(dest,detail?.id||blank);
@@ -103,6 +108,7 @@ export function restore(d, detail, target) {
     d.extras=false;d.cancelling=false;
     d.resetConfig();
     if(draft&&draft.token===detail?.token){
+      d.selection=draft.selection||emptyResearch();
       d.dispatch=draft.dispatch||null;d.dispatchRounds=draft.dispatchRounds||1;d.parallel=draft.parallel;d.refs=draft.refs||[];d.agents=draft.agents||{};
       d.mode=draft.mode;d.route=draft.route;d.routes=draft.routes;d.orchestra=cloneOrchestra(draft.orchestra)||d.orchestra;d.gate=draft.gate;
     }

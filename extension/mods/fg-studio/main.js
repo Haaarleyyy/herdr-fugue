@@ -6,6 +6,7 @@ import { modes, models, history, references, conversationMenu } from "./pages.js
 import { toggleActivity } from "./activity.js";
 import { answerText } from "./question.js";
 import { binChanged, background, publish, restore, draftKey } from "./workspace.js";
+import { initLab, lab, openLab, researchRequest } from "./lab.js";
 import { chat } from "./chat.js";
 import { cloneOrchestra } from "./orchestra.js";
 
@@ -48,6 +49,7 @@ export default class Studio extends View {
     this.scroll=ScrollHandle.new();
     this.traceScroll=ScrollHandle.new();
     this.traceOpen={};this.traceKey=null;this.tracePosition=null;
+    initLab(this);
     if(checking())return;
     // The pane is created before Herdr has switched focus to the new tab.
     // Resolve its saved identity first and only fall back to a newly shown pane.
@@ -79,6 +81,7 @@ export default class Studio extends View {
         }
         if(cmd==="trash"){this.search.set_value("");this.hfilter="trash";this.go("history",c);}
         if(cmd==="new") this.newChat(c);
+        if(["templates","skills","notes","evidence"].includes(cmd))openLab(this,c,cmd);
         if(cmd==="dispatch"&&!this.detail&&!this.busy())this.pickAgent("dispatch",c);
         if(cmd.startsWith("lead-")&&this.page==="chat")this.selectLead(cmd.slice(5));
         if(cmd==="orchestra"&&!this.detail&&!this.busy())this.pickAgent("orchestra",c);
@@ -138,6 +141,15 @@ export default class Studio extends View {
     this.chooseRoute(this.agentRoute(backend));
   }
   pickAgent(b,c) {
+    // Preserve common guides and notes. Stage names can overlap across modes.
+    const previous=this.dispatch?"dispatch":this.parallel?"parallel":this.mode;
+    const next=["dispatch","team","orchestra"].includes(b)?b:
+      b==="parallel"?(this.parallel?"ask":"parallel"):this.parallel?"parallel":"ask";
+    if(!this.detail&&this.selection&&previous!==next){
+      const s=this.selection;
+      s.template="";
+      s.bindings=s.bindings.all?{all:s.bindings.all}:{};
+    }
     const current=this.route?.split(":")[0];
     if(current)this.agents[current]=this.route;
     if(b==="orchestra"){
@@ -166,6 +178,7 @@ export default class Studio extends View {
       if(this.mode!=="team")this.gate=true;
       this.mode="team";this.source="";this.parallel=null;
     }else if(this.parallel){
+      if(this.parallel.includes(b)&&this.selection)delete this.selection.bindings["agent:"+b];
       this.parallel=this.parallel.includes(b)?this.parallel.filter(k=>k!==b):[...this.parallel,b];
     }else{
       if(this.mode==="team"||this.mode==="orchestra"||b!==current)this.mode="ask";
@@ -249,6 +262,7 @@ export default class Studio extends View {
       finally{this.pending=false;binChanged(this,ctx);ctx.notify();}
     });
   }
+  showLab(c,tab,target) { openLab(this,c,tab,target); }
   newChat(c) { this.navigate({folder:this.folder},c); }
   open(id,c) { if(id)this.navigate({folder:this.folder,id},c); }
   async bridge(op,key="",folder=this.folder) {
@@ -273,7 +287,11 @@ export default class Studio extends View {
         if(!this.busy())this.stopping=false;
         const was=this.detail?.token;
         const changed=this.changeDetail(info.detail||null,{...target,folder:info.folder});
-        if(!changed&&this.detail&&was!==this.detail.token&&this.detail.mode!=="team"){
+        if(!changed&&this.detail&&was!==this.detail.token&&this.detail.mode==="orchestra"){
+          this.mode="orchestra";this.orchestra=cloneOrchestra(this.detail.orchestra.config);
+          this.gate=this.detail.gate??true;
+        }
+        if(!changed&&this.detail?.route&&was!==this.detail.token&&["ask","edit"].includes(this.detail.mode)){
           this.mode=this.detail.mode;this.route=this.detail.route;
           this.source=this.route.split(":")[0];this.agents[this.source]=this.route;
         }
@@ -403,6 +421,8 @@ export default class Studio extends View {
       req.replaceConfig=["resume","approve","feedback"].includes(action)&&!!detail?.orchestra&&JSON.stringify(req.config)!==JSON.stringify(detail.orchestra.config);
     }
     if(action==="start"){
+      const research=researchRequest(this);
+      if(research)req.research=research;
       req.draft=this.blank;
       if(this.dispatch){
         if(!this.dispatch.length||this.missing().length||this.data.core===false)return;
@@ -467,7 +487,7 @@ export default class Studio extends View {
   }
   render() {
     const t=theme(), back=this.page!=="chat",small=this.w<460;
-    const body={models,modes,history,chat,references}[this.page];
+    const body={models,modes,history,chat,references,lab}[this.page];
     const jobs=this.data?.jobs||[];
     const title=leaf(this.folder), thread=this.data?.items?.find(i=>i.id===this.detail?.id);
     return v_flex().size_full().min_w(0).min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
@@ -479,9 +499,14 @@ export default class Studio extends View {
         .when(back||small||!thread,e=>e.child(gap()))
         .when(!back&&jobs.length>0,el=>el.child(button("live",small?String(jobs.length):jobs.length+" 项任务",glyph("spinner",14,t.accent).spin(950),
           c=>{this.hfilter="running";this.search.set_value("");this.go("history",c);},{tip:"查看正在运行和排队的任务"})))
+        .when(!back&&!!this.data,el=>el.child(button("lab",small?"":"研究","book",c=>openLab(this,c,this.detail?"notes":"templates"),
+          {tip:"研究工作台 · 模板、技能、笔记与证据",color:t.accent})))
         .when(!back,el=>el.child(button("history","","clock",c=>{this.hfilter="all";this.go("history",c);},{tip:"全部对话"})))
         .child(button("config","","sliders",c=>this.go("models",c),{tip:"模型配置",on:this.page==="models"}))
         .child(button("new","","square-pen",c=>this.newChat(c),{tip:"新对话"})))
+      .when(!back&&!!this.detail?.research,e=>e.child(h_flex().px(18).gap(5).items_center().flex_none().h(29)
+        .child(glyph("spark",13,t.accent)).child(line([this.detail.research.template,...this.detail.research.labels].filter(Boolean).join("  ·  "),12,t.muted).flex_1()
+          .tooltip(this.detail.research.labels.join(" / ")))))
       .when(Boolean(this.error),el=>el.child(v_flex().mx(15).p(10).bg(t.hover).rounded(10).flex_none()
         .child(div().text_size(12).text_color(t.muted).child(this.error.slice(0,230)))
         .child(h_flex().items_center().gap(4).mt(4)

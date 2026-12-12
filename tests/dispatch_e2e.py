@@ -71,9 +71,9 @@ def check(tmp):
         key=uuid.uuid4().hex
         write(ws.data/(key+'.json'),args)
         return ws.request(key)
-    def start(*agents,lead='codex:default',rounds=1):
+    def start(*agents,lead='codex:default',rounds=1,research=None):
         nonlocal run
-        item=request(action='start',route=lead,mode='ask',delegates=[k+':default' for k in agents],rounds=rounds,text='测试读文件')
+        item=request(action='start',route=lead,mode='ask',delegates=[k+':default' for k in agents],rounds=rounds,text='测试读文件',research=research)
         run=item['run']
     run=''
     def ctrl(op,index=0):
@@ -133,8 +133,13 @@ def check(tmp):
     d=done()
     assert d['stage']=='complete'
     assert len(set(m['messages'][0]['terminal'] for m in d['dispatch']['members']))==2
-    start('agy', rounds=3)
+    versions={g['id']:g['sha'] for g in request(action='lab',op='list')['skills']}
+    start('agy', rounds=3, research=dict(versions=versions,bindings={'lead':['design'],'child:0':['critique']}))
     d=done()
+    prompts=[p.read_text() for p in ws.state_file(run).parent.rglob('prompt.txt')]
+    assert sum('参考方法 · 批判性审查' in p for p in prompts)==3
+    assert sum('参考方法 · 实验设计' in p for p in prompts)==4
+    assert all(p.count('参考方法 · ')==1 for p in prompts)
     assert d['stage']=='complete' and d['dispatch']['rounds']==3
     assert len(d['dispatch']['round_notes'])==2
     assert len([m for m in d['dispatch']['members'][0]['messages'] if m['role']=='ask'])==3

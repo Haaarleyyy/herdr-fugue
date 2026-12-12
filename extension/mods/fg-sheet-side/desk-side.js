@@ -5,7 +5,7 @@ import { openOverlay, focused, panes, run, shared, setShared } from "herdr";
 
 const leaf=s=>s?.split("/").pop()||"项目";
 const line=(s,n,c)=>div().min_w(0).text_size(n).text_color(c).truncate().child(s);
-const icon=(name,color,size=15)=>svg(name==="usage"?"mods/fg-rail/usage.svg":"mods/workspace-chrome/"+name+".svg")
+const icon=(name,color,size=15)=>svg(name==="research"?"mods/fg-studio/book.svg":name==="usage"?"mods/fg-rail/usage.svg":"mods/workspace-chrome/"+name+".svg")
   .size(size).flex_none().text_color(color);
 const agentNames={codex:"Codex",claude:"Claude",agy:"AGY",gemini:"Gemini",team:"多模型协作",orchestra:"深度编排",parallel:"并行问答",dispatch:"主控调度"};
 function agentPic(agent,t){
@@ -122,6 +122,7 @@ export function desktopSide(t,d,width) {
       .child(action("add","folder-plus","添加项目或新建文件夹",addProject,t)))
     .child(tree)
     .child(div().h(1).flex_none().mx(8).my(7).bg(t.border))
+    .when(!!here,e=>e.child(row("research","research","研究工作台",()=>run("fg-studio.templates"),t,here.page==="lab")))
     .when(!!here,e=>e.child(row("models","layers","模型配置",()=>run("fg-studio.models"),t,here.page==="models")))
     .child(row("usage","usage","模型用量",()=>run("fg-rail.usage"),t))
     .child(row("stats","clock","调用统计",()=>run("fg-rail.usage-stats"),t));

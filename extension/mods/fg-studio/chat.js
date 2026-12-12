@@ -1,3 +1,4 @@
+import { researchStrip } from "./lab.js";
 import { roster, dispatchBoard } from "./dispatch.js";
 import { orchestraRoster, orchestraBoard } from "./orchestra.js";
 import { questionPanel } from "./question.js";
@@ -109,7 +110,8 @@ function home(d) {
       .child(v_flex().w_full().gap(11).flex_none().child(agentPicker(d))
         .when(!!d.dispatch,e=>e.child(roster(d)))
         .when(d.mode==="orchestra",e=>e.child(orchestraRoster(d)))
-        .child(composer(d,"start")))
+        .child(composer(d,"start"))
+        .child(researchStrip(d)))
       .when(d.missing().length>0,el=>el.child(button("setup","缺少所选客户端，配置本机模型","sliders",c=>d.go("models",c),{border:true})))
       .child(h_flex().items_center().justify_center().flex_wrap().gap(8)
         .children(starters.map(([icon,label,mode,text],i)=>button("starter"+i,label,icon,()=>{

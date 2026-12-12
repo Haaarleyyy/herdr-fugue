@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import questions
+import research
 from datetime import datetime
 import os
 from pathlib import Path
@@ -244,7 +245,8 @@ def prompt_for(state: dict, project: Path, role: str) -> str:
                 recent = project / history[-1]["note"]
                 if recent.is_file():
                     handoff += "\n最近一次交接：\n" + recent.read_text(encoding="utf-8", errors="replace")[:12000]
-    context = state.get("prior_context", "")
+    group = {"solve": "build", "fallback": "review"}.get(role, role)
+    context = research.context(state, group) + state.get("prior_context", "")
     output = "最终只输出 JSON 对象，键为 status 和 summary。"
     if "needs_input" in STATUS[role]:
         output = questions.RULES + (questions.WRITE_RULES if role in ("build", "solve") else "")

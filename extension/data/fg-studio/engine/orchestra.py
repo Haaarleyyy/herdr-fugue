@@ -23,6 +23,7 @@ from aris_bridge import FileLock, discover_project_context, read, write
 from catalog import parse_route
 from providers import ProviderError, QuotaExhausted, invoke
 import questions
+import research
 
 MAX_CRITICS = 2
 MAX_PLAN_DEBATE_ROUNDS = 3
@@ -795,6 +796,8 @@ def drive(worker) -> None:
         ensure_not_stopped()
         attempt = folder / f"{int(time.time() * 1000) % 10000000:07d}-{role_tag}-{uuid4().hex[:6]}"
         attempt.mkdir(parents=True, exist_ok=True)
+        group = "plan" if role_tag.startswith("plan_") else "lead" if role_tag.startswith("lead_") else "review"
+        prompt = research.context(state, group, route) + prompt
         worker.start_stage(role_tag, route, attempt=attempt)
         try:
             res = invoke(
@@ -1024,7 +1027,7 @@ def drive(worker) -> None:
                                 "plan",
                                 project,
                                 attempt,
-                                prompt,
+                                research.context(state, "critic", c_route) + prompt,
                                 ["ready", "agree"],
                                 writable_override=False,
                                 on_tick=ensure_not_stopped,
@@ -1442,7 +1445,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
             hist = "\n".join(f"- {m['role']}：{m['text'][:1200]}" for m in w["messages"][-4:])
             prior_self = f"\n本工位历史记录：\n{hist}\n"
         return (
-            f"当前工位：{w['name']}（worker_id={w['id']}）。工作目录：{project}\n"
+            research.context(state, "worker:" + w["id"], w["route"]) + f"当前工位：{w['name']}（worker_id={w['id']}）。工作目录：{project}\n"
             f"{ctx_line}原始任务：\n{state['task']}\n"
             f"已确认方案：\n{state['plan_text']}\n"
             f"主控分配给你的具体任务：\n{w['instruction']}{verify_note}\n"

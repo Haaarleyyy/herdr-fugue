@@ -36,7 +36,16 @@ export function roster(d) {
           .child(button("child-model"+i,(i+1)+"  "+AGENTS[name]+" · "+(model.length>16?model.slice(0,14)+"…":model),null,
             c=>{d.go("models",c);d.role="child"+i;d.filter=name;},
             {h:27,arrow:true,tip:"选择此项的模型 · "+route,size:12,color:t.foreground}))
-          .child(button("remove-child"+i,"","x",()=>members.splice(i,1),{i:12,h:26,tip:"移除第 "+(i+1)+" 项"}));
+          .child(button("remove-child"+i,"","x",()=>{
+            members.splice(i,1);
+            const bindings=d.selection?.bindings;
+            if(!bindings)return;
+            for(let j=i;j<=members.length;j++){
+              const next=bindings["child:"+(j+1)];
+              if(next)bindings["child:"+j]=next;
+              else delete bindings["child:"+j];
+            }
+          },{i:12,h:26,tip:"移除第 "+(i+1)+" 项"}));
       }))
       .when(!members.length,e=>e.child(line("从下方添加 Agent",12,t.dim))))
     .child(h_flex().items_center().gap(5).flex_wrap()

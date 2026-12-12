@@ -41,6 +41,20 @@ class DesktopTest(unittest.TestCase):
         return self.data["detail"]
     def steps(self,*steps):
         (self.p/"scenario.json").write_text(json.dumps(steps))
+    def test_guides_reach_only_selected_stages(self):
+        self.assertNotEqual(self.data["nonce"],self.data["labNonce"])
+        versions={g["id"]:g["sha"] for g in self.send("lab",op="list")["skills"]}
+        self.steps(P,P,B,R)
+        self.send("start",mode="ask",route=self.base["routes"]["plan"],
+                  research=dict(versions=versions,bindings={"all":["design"]}))
+        chat=self.wait()
+        prompt=next((Path(self.data["data"])/"chats"/chat["id"]).rglob("prompt.txt"))
+        self.assertIn("参考方法 · 实验设计",prompt.read_text())
+        self.send("start",id=None,gate=False,research=dict(versions=versions,bindings={"build":["code"]}))
+        self.assertEqual(self.wait()["stage"],"complete")
+        prompts=[p.read_text() for p in sorted((self.p/".herdr-flow").rglob("prompt.txt"))]
+        self.assertEqual(["参考方法 · 算法实现" in p for p in prompts],[False, True, False])
+
     def test_gate(self):
         self.steps(P,P,B,R)
         self.send("start")

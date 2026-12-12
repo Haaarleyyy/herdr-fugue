@@ -156,9 +156,14 @@ export function orchestraRoster(d) {
         .children(cfg.workers.map((w, i) =>
           h_flex().items_center().rounded(8).bg(t.selected).flex_none().pr(2)
             .child(modelPill(d, "orch-w-" + i, (i + 1) + " " + w.name, w.route, "orch:worker:" + i, { border: false, max: 13 }))
+            .child(button("orch-w-skills-" + i, (d.selection?.bindings?.["worker:"+w.id]?.length||0)+" 技能", "spark",
+              c=>d.showLab(c,"skills","worker:"+w.id), { h:24,size:11.5,tip:"挂载到"+w.name }))
             .child(button("orch-w-rw-" + i, w.writable ? "读写" : "只读", null, () => { w.writable = !w.writable; },
               { h: 24, size: 11, color: w.writable ? t.accent : t.dim, tip: w.writable ? "允许改文件，点击切为只读" : "仅只读分析，点击切为可写" }))
-            .when(cfg.workers.length > 1, e => e.child(button("orch-w-del-" + i, "", "x", () => cfg.workers.splice(i, 1), { i: 12, h: 24, tip: "移除工位 " + w.name }))))))
+            .when(cfg.workers.length > 1, e => e.child(button("orch-w-del-" + i, "", "x", () => {
+              if(d.selection)delete d.selection.bindings["worker:"+w.id];
+              cfg.workers.splice(i,1);
+            }, { i: 12, h: 24, tip: "移除工位 " + w.name }))))))
       .when(cfg.workers.length < 4, e => e.child(h_flex().items_center().gap(4).flex_wrap().pl(2)
         .children(templates.filter(tpl => !cfg.workers.some(w => w.id === tpl.id)).map(tpl =>
           button("orch-tpl-" + tpl.id, "+ " + tpl.name, null, () => addTemplate(tpl), { h: 25, size: 11.5, border: true })))
