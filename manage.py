@@ -24,7 +24,7 @@ def validate_source(tree):
         check(any(name==k or name.startswith(k+"/") for k in TARGETS),"扩展路径无效")
         result[name]=hashlib.sha256(path.read_bytes()).hexdigest()
     base=STORE+"/engine/"
-    for filename in ("flow","workflow.py","desktop.py","dispatch.py","providers.py","models.json",
+    for filename in ("flow","workflow.py","desktop.py","dispatch.py","orchestra.py","providers.py","models.json",
                      "aris_bridge.py","tui.py","questions.py","activity.py","catalog.py"):
         check(base+filename in result, "源码缺失 "+filename)
     check(result.get(base+"vendor/superaris-0.1.0-py3-none-any.whl")=="89df05ee5ac12d5d097318087f1d533d75ccab99704a62391b30d499f654c7b4",
@@ -90,7 +90,7 @@ def manage(root,home,action,resources=HERE,move=os.replace):
             if action=="install":
                 copy_source(tree,stage)
                 (stage/STORE/"engine/flow").chmod(0o755)
-                (stage/RECEIPT).write_text(json.dumps(dict(id=ID,targets=TARGETS,version="1.6.0"),indent=2))
+                (stage/RECEIPT).write_text(json.dumps(dict(id=ID,targets=TARGETS,version="1.7.0"),indent=2))
             old=[];new=[]
             try:
                 for name in [*TARGETS,RECEIPT]:
@@ -108,7 +108,7 @@ def manage(root,home,action,resources=HERE,move=os.replace):
                 for dst,src in reversed(new): os.replace(dst,src)
                 for dst,b in reversed(old): os.replace(b,dst)
                 raise
-        msg="已移除扩展，对话与项目数据已保留。" if action=="remove" else "已安装赋格 1.6.0。"
+        msg="已移除扩展，对话与项目数据已保留。" if action=="remove" else "已安装赋格 1.7.0。"
         if old:msg+="\n上一版已备份到 "+str(backup)
         return msg
 

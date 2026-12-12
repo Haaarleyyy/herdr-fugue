@@ -2,9 +2,18 @@ import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
 
-export const MODES = {team:"多模型协作",ask:"只读问答",edit:"直接修改"};
-export const ROLES = {plan:"方案",build:"实施",review:"审核",solve:"疑难处理",fallback:"备用审核",ask:"问答",edit:"修改"};
-export const PHASE = {dispatch:"主控调度",input:"待回答",confirm:"待确认方案",complete:"已完成",paused:"待处理",cancelled:"已取消"};
+export const MODES = {team:"多模型协作",orchestra:"深度编排",ask:"只读问答",edit:"直接修改"};
+export const ROLES = {
+  plan:"方案",plan_draft:"方案起草",plan_critique:"红队会审",plan_converge:"方案收敛",
+  lead_assign:"主控拆单",execute:"子代理执行",lead_supervise:"主控监工",lead_integrate:"主控汇总",lead_rework:"主控返工",
+  build:"实施",review:"审核",solve:"疑难处理",fallback:"备用审核",ask:"问答",edit:"修改"
+};
+export const PHASE = {
+  dispatch:"主控调度",plan_draft:"方案起草",plan_critique:"方案会审",plan_converge:"方案收敛",
+  lead_assign:"主控拆单",execute:"子代理执行",lead_supervise:"主控监工",lead_integrate:"主控汇总",
+  lead_rework:"定向返工",review:"独立终审",fallback:"备用终审",
+  input:"待回答",confirm:"待确认方案",complete:"已完成",paused:"待处理",cancelled:"已取消"
+};
 export const PROVIDERS = {agy:"Antigravity",codex:"Codex",gemini:"Gemini",claude:"Claude Code"};
 export const leaf = path => path?.split("/").filter(Boolean).pop() || "打开项目";
 export const line = (text, size=13, color=theme().foreground) => div().min_w(0).truncate().text_size(size).text_color(color).child(String(text));
@@ -67,9 +76,10 @@ export function agentPicker(d) {
   };
   return h_flex().items_center().justify_center().gap(4).flex_wrap().flex_none().w_full()
     .child(option("team","协作",glyph("layers",16,d.mode==="team"?t.accent:t.muted),d.mode==="team","多模型协作 · 方案、实施、审核"))
+    .when(!d.detail,e=>e.child(option("orchestra","深度编排",glyph("spark",15,d.mode==="orchestra"?t.accent:t.muted),d.mode==="orchestra","方案多模型会审 → 确认后主控拆单监工 → 独立终审")))
     .when(!d.detail,e=>e.child(option("dispatch","主控调度",glyph("sliders",15,d.dispatch?t.accent:t.muted),!!d.dispatch,"自选主控分工与汇总，指定 Agent 并行处理")))
     .children(Object.keys(AGENTS).map(key=>{
-      const on=!d.dispatch&&(multi?d.parallel.includes(key):d.mode!=="team"&&d.route?.split(":")[0]===key);
+      const on=!d.dispatch&&d.mode!=="orchestra"&&(multi?d.parallel.includes(key):d.mode!=="team"&&d.route?.split(":")[0]===key);
       const missing=d.data?.health?.some(s=>s.cmd===key&&!s.ok);
       return option(key,AGENTS[key],provider(key,16),on,PROVIDERS[key]+(missing?" · 未找到客户端":multi?" · 加入或移出并行问答":" · 单独对话"),missing);
     }))

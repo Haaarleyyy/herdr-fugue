@@ -17,12 +17,14 @@ let pending, request;
 const cx = {notify(){}, stop_propagation(){}, spawn(fn){pending = fn(cx);}};
 const ctx = vm.createContext({
   View:class {}, appHome:()=>"", theme:()=>({}), div:element, svg:element,
-  image:element, h_flex:element, v_flex:element,
+  image:element, h_flex:element, v_flex:element, Input:{new:element}, Textarea:{new:element},
+  TextView:{markdown:element}, activityPanel:element,
   writeTextFile:async (_, body)=>{request = JSON.parse(body);}
 });
-const modules = ["ui","workspace","dispatch","pages","main"].map(name =>
+const modules = ["ui","orchestra","question","workspace","dispatch","pages","main"].map(name =>
   readFileSync(new URL("../extension/mods/fg-studio/"+name+".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,""));
+modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
 function studio(installed) {
@@ -42,6 +44,8 @@ function studio(installed) {
 function draw(d) {
   buttons.clear();
   if (d.page==="models") ctx.models(d);
+  else if (d.detail) ctx.orchestraBoard(d,element,element);
+  else if (d.mode==="orchestra") ctx.orchestraRoster(d);
   else ctx.roster(d);
 }
 function click(d,id) {
@@ -66,6 +70,7 @@ for (const lead of agents) {
   click(d,"lead-"+lead);
   assert.equal(d.route,lead+":custom");
   assert.equal(d.dispatch.join(","),"agy:custom");
+  click(d,"dispatch-round-3");
   request=null;
   d.request("start",cx);
   await pending;
@@ -73,6 +78,7 @@ for (const lead of agents) {
   assert.equal(request.route,lead+":custom");
   assert.deepEqual(request.delegates,["agy:custom"]);
   assert.equal(request.mode,"ask");
+  assert.equal(request.rounds,3);
 }
 const d=studio(["claude"]);
 draw(d);
@@ -81,3 +87,49 @@ assert.equal(d.route,"claude:default");
 assert.equal(d.dispatch[0],"claude:default");
 assert.equal(d.missing().length,0);
 console.log("Verified four lead selections, independent child models and single-client dispatch.");
+
+// Exercise the same model picker, request builder and pending-approval buttons used on the desktop.
+const band=studio(["claude"]);
+const route="claude:default";
+band.data.orchestra={
+  plan_lead:route,plan_critics:[route],plan_debate_rounds:2,lead:route,
+  workers:[{id:"backend",name:"Implementation",route,writable:true}],
+  review:route,fallback:route,plan_gate:true
+};
+band.orchOpen={};
+band.pickAgent("orchestra",cx);
+assert.equal(band.dispatch,null);
+click(band,"orch-add-critic");
+click(band,"orch-tpl-research");
+click(band,"orch-dr-3");
+assert.equal(band.missing().length,0);
+click(band,"orch-w-0");
+click(band,"mdl0");
+click(band,"select");
+assert.equal(band.orchestra.workers[0].route,"claude:custom");
+band.pickAgent("claude",cx);
+assert.equal(band.mode,"ask");
+band.pickAgent("orchestra",cx);
+band.request("start",cx);
+await pending;
+assert(!band.error,band.error);
+assert.equal(request.mode,"orchestra");
+assert.equal(request.gate,true);
+assert.equal(request.config.plan_debate_rounds,3);
+assert.equal(request.config.workers[1].writable,false);
+assert.equal(request.delegates,undefined);
+band.detail={id:"example",mode:"orchestra",stage:"input",token:"revision",
+  orchestra:{config:band.orchestra,board:{outline:"test",workers:band.orchestra.workers}},
+  question:{id:"question",role:"execute",worker_id:"backend",kind:"confirm_action",route,question:"Confirm?"}};
+band.job={};
+band.h=650;
+draw(band);
+assert(!buttons.has("fg-ow-retry-0"));
+assert(!buttons.has("fg-ow-nudge-0"));
+assert(buttons.has("fg-deny"));
+click(band,"allow");
+await pending;
+assert.equal(request.action,"allow_once");
+assert.equal(request.questionId,"question");
+assert.equal(request.token,"revision");
+console.log("Verified Orchestra configuration, mode switching and per-question consent.");

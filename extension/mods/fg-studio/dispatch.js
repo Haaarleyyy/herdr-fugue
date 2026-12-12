@@ -24,6 +24,10 @@ export function roster(d) {
         d.go("models",c);d.role="solo";d.filter=lead;
       },{arrow:true,h:27,tip:"选择主控型号与推理强度 · "+d.route})))
     .child(div().w_full().h(1).bg(t.border).flex_none())
+    .child(h_flex().items_center().gap(5).flex_wrap()
+      .child(line("讨论轮数",12,t.muted))
+      .children([1,2,3].map(n=>button("dispatch-round-"+n,n+" 轮",null,()=>{d.dispatchRounds=n;},{h:24,size:11.5,on:(d.dispatchRounds||1)===n,border:(d.dispatchRounds||1)!==n,tip:n===1?"单轮并行分工与汇总":"多轮交叉质疑与补充（第 "+n+" 轮后汇总共识、分歧与推荐方案）"})))
+      .child(line((d.dispatchRounds||1)>1?"每轮结束后主控会带入各方观点发起下一轮交叉追问":"可切换 2～3 轮进行多模型双向讨论",11.5,t.dim)))
     .child(h_flex().items_center().flex_wrap().gap(5)
       .child(line("子任务  "+members.length+"/4",12,t.muted))
       .children(members.map((route,i)=>{
@@ -91,6 +95,7 @@ export function dispatchBoard(d) {
     .child(h_flex().w_full().max_w(785).flex_none().items_center().gap(7).h(40)
       .child(provider(lead,18)).child(line(AGENTS[lead]+" 主控",14).font_semibold().tooltip(v.route))
       .when(d.w>560,e=>e.child(line(caption(d.data,v.route),12,t.dim).tooltip(v.route)))
+      .when((b.rounds||1)>1,e=>e.child(line("第 "+(b.current_round||1)+"/"+b.rounds+" 轮",11.5,t.accent).font_medium()))
       .when(live,e=>e.child(glyph("spinner",14,t.accent).spin(940)))
       .child(line(live?steps[b.phase]:done?"已汇总":"待继续",12,t.muted))
       .child(gap()).when(live&&d.w>440,e=>e.child(line(elapsed(d.job.at),12,t.dim)))
@@ -99,6 +104,9 @@ export function dispatchBoard(d) {
       .child(para(v.messages[0].text,t.foreground).p(12).rounded(12).bg(t.chrome).flex_none())
       .when(live&&!!b.activity?.rows?.length,e=>e.child(taskActivity(b.activity,false,live)))
       .when(!!b.outline,e=>e.child(md(v.id+"-plan",b.outline)))
+      .children((b.round_notes||[]).map((rn,ri)=>v_flex().w_full().gap(5).p(10).rounded(12).bg(t.chrome).flex_none()
+        .child(line("第 "+rn.round+" 轮交叉讨论引导（共识与追问）",12,t.accent).font_medium())
+        .child(md(v.id+"-rnote-"+ri,rn.summary))))
       .children(b.members.map((m,i)=>childCard(d,m,i)))
       .children(summaries.map((a,i)=>v_flex().w_full().gap(8).p(6).flex_none()
         .child(h_flex().items_center().gap(6)

@@ -347,12 +347,14 @@ def invoke(
     statuses: list[str],
     *,
     assignments: int = 0,
+    extra_schema: dict | None = None,
+    writable_override: bool | None = None,
     executable: str | None = None,
     on_tick: Callable[[float, tuple[str, str], list[tuple[str, str]]], None] | None = None,
 ) -> dict:
     backend, model, effort = parse_route(route)
     model_args = [] if model == "default" else ["--model", model]
-    writable = role in {"build", "solve"}
+    writable = (role in {"build", "solve"}) if writable_override is None else bool(writable_override)
     schema = {
         "type": "object",
         "additionalProperties": False,
@@ -375,6 +377,13 @@ def invoke(
                    **{key: f"第 {i+1} 项的具体任务" for i,key in enumerate(fields_by_slot)}}
         prompt += ("\n仅返回单个 JSON 对象，逐项填写具体任务，字段名和类型如下。"
                    "不要输出数组、额外字段或代码块。\n" + json.dumps(example,ensure_ascii=False))
+    if extra_schema:
+        schema["properties"].update(extra_schema)
+        for key in extra_schema:
+            if key not in schema["required"]:
+                schema["required"].append(key)
+        if backend == "gemini":
+            prompt += "\n请严格按以下 JSON Schema 返回单个对象，不要额外文本。\n" + json.dumps(schema, ensure_ascii=False)
     schema_file = attempt / "schema.json"
     schema_file.write_text(json.dumps(schema), encoding="utf-8")
     prompt_file = attempt / "prompt.txt"
@@ -527,4 +536,8 @@ def invoke(
                 isinstance(t,str) and t.strip() and len(t)<=3000 for t in tasks):
             raise ProviderError("主控未返回有效分工，尚未启动任何子任务。")
         reply["tasks"]=[t.strip() for t in tasks]
+    if extra_schema:
+        for key in extra_schema:
+            if key in result:
+                reply[key] = result[key]
     return reply

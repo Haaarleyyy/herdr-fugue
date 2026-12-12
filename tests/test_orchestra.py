@@ -1,0 +1,484 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from uuid import uuid4
+from unittest.mock import patch
+import subprocess
+
+import desktop
+import orchestra
+from aris_bridge import read, write
+
+
+STUB = r'''
+import fcntl
+import json
+import os
+import sys
+from pathlib import Path
+
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+
+def arg(flag):
+    return args[args.index(flag) + 1]
+
+if name == "codex":
+    prompt = sys.stdin.read()
+    schema = json.loads(Path(arg("--output-schema")).read_text(encoding="utf-8"))
+    writable = arg("--sandbox") == "workspace-write"
+else:
+    prompt = arg("-p")
+    schema = json.loads(Path(arg("--json-schema")).read_text(encoding="utf-8")) if "--json-schema" in args else {}
+    writable = "--mode" in args and arg("--mode") == "accept-edits"
+
+state_dir = Path(os.environ["ORCH_TEST_STATE"])
+log_file = state_dir / "calls.jsonl"
+counter_file = state_dir / "counters.json"
+
+
+def bump(key):
+    with (state_dir / "counters.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        counters = json.loads(counter_file.read_text()) if counter_file.exists() else {}
+        counters[key] = counters.get(key, 0) + 1
+        counter_file.write_text(json.dumps(counters), encoding="utf-8")
+        return counters[key]
+
+with log_file.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"cli": name, "writable": writable, "head": prompt[:140]}, ensure_ascii=False) + "\n")
+
+mode = os.environ.get("ORCH_SCENARIO", "full")
+
+def emit(obj):
+    if name == "codex":
+        Path(arg("-o")).write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+    elif name == "agy":
+        print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured_output": obj}}, ensure_ascii=False))
+    elif name == "gemini":
+        print(json.dumps({"response": json.dumps(obj, ensure_ascii=False)}, ensure_ascii=False))
+    else:
+        print(json.dumps({"result": obj}, ensure_ascii=False))
+
+if "当前阶段：方案起草" in prompt or "当前阶段：方案多轮互辩" in prompt:
+    assert not writable
+    n = bump("plan_draft")
+    emit({"status": "ready", "summary": f"方案提案 v{n}"})
+elif "当前阶段：方案红队审查" in prompt:
+    assert not writable
+    n = bump("plan_critique")
+    if mode == "early_consensus" and "第 2/3 轮" in prompt:
+        emit({"status": "agree", "summary": f"第 2 轮已无实质分歧，达成共识 #{n}"})
+    else:
+        emit({"status": "ready", "summary": f"红队审查意见 #{n}：补充边界检查与验收命令"})
+elif "当前阶段：方案收敛定稿" in prompt:
+    assert not writable
+    n = bump("plan_converge")
+    emit({"status": "ready", "summary": f"收敛方案 v{n}（已吸收红队意见）"})
+elif "当前阶段：主控拆单分工" in prompt:
+    assert not writable
+    emit({
+        "status": "ready",
+        "summary": "已拆分为后端实现与汇报撰写，汇报依赖后端完成后基于真实改动定稿。",
+        "plan_tasks": [
+            {
+                "worker_id": "backend",
+                "instruction": "在 src/api.py 实现核心函数并验证",
+                "depends_on": [],
+                "allowed_paths": ["src/"],
+                "verify_cmd": "echo ok",
+            },
+            {
+                "worker_id": "report",
+                "instruction": "在 docs/REPORT.md 撰写实现汇报",
+                "depends_on": ["backend"],
+                "allowed_paths": ["docs/"],
+                "verify_cmd": "",
+            },
+        ],
+    })
+elif "当前工位：后端实现" in prompt:
+    assert writable
+    n = bump("worker_backend")
+    Path("src").mkdir(exist_ok=True)
+    Path("src/api.py").write_text(f"VERSION = {n}\n", encoding="utf-8")
+    emit({
+        "status": "done",
+        "summary": f"后端第 {n} 次执行完成，已写入 src/api.py",
+        "question": "",
+        "options": [],
+    })
+elif "当前工位：汇报撰写" in prompt:
+    assert writable
+    # Verify downstream worker received ground-truth upstream diff!
+    assert "src/api.py" in prompt, "Report worker did not receive backend diff evidence!"
+    n = bump("worker_report")
+    Path("docs").mkdir(exist_ok=True)
+    Path("docs/REPORT.md").write_text(f"# 汇报 v{n}\n引用 src/api.py\n", encoding="utf-8")
+    emit({
+        "status": "done",
+        "summary": f"汇报第 {n} 次完成，已写入 docs/REPORT.md",
+        "question": "",
+        "options": [],
+    })
+elif "当前阶段：主控监工裁决" in prompt:
+    assert not writable
+    if mode == "needs_input" and bump("ask_once") == 1:
+        emit({
+            "status": "needs_input",
+            "summary": "需要确认 API 版本号",
+            "guidance": "",
+            "question": "请确认是否使用 v2 接口规范？",
+            "options": ["使用 v2", "保持 v1"],
+        })
+    elif mode == "full" and "后端第 1 次执行完成" in prompt and "被检查工位：后端实现" in prompt:
+        emit({
+            "status": "nudge",
+            "summary": "请后端补充验证结果",
+            "guidance": "请补充接口测试结果",
+            "question": "",
+            "options": [],
+        })
+    else:
+        emit({
+            "status": "accept",
+            "summary": "核查通过，放行下一阶段",
+            "guidance": "",
+            "question": "",
+            "options": [],
+        })
+elif "当前阶段：主控汇总整合" in prompt:
+    assert not writable
+    emit({"status": "ready", "summary": "主控整合完成：src/api.py 与 docs/REPORT.md 已就绪。"})
+elif "当前阶段：主控定向返工派发" in prompt:
+    assert not writable
+    emit({
+        "status": "ready",
+        "summary": "仅返工汇报撰写工位，后端保持不动。",
+        "rework_targets": [
+            {"worker_id": "report", "instruction": "在 docs/REPORT.md 中补充验收结果说明"}
+        ],
+    })
+elif "当前阶段：独立只读终审" in prompt:
+    assert not writable
+    if mode == "quota_fallback" and name == "agy":
+        print(json.dumps({"event": "result", "result": {"status": "ERROR", "error": "quota exceeded for claude"}}, ensure_ascii=False))
+        sys.exit(1)
+    n = bump("review")
+    if mode == "full" and n == 1:
+        emit({
+            "status": "revise",
+            "summary": "docs/REPORT.md 缺少验收结论，请仅返工 report 工位。",
+            "question": "",
+            "options": [],
+        })
+    else:
+        emit({
+            "status": "approve",
+            "summary": f"终审第 {n} 轮通过：方案、src/api.py 与 docs/REPORT.md 三者一致。",
+            "question": "",
+            "options": [],
+        })
+else:
+    emit({"status": "ready", "summary": "default reply"})
+'''
+
+
+class OrchestraTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for cli in ("codex", "agy", "gemini", "claude"):
+            p = self.bin / cli
+            p.write_text("#!" + sys.executable + "\n" + STUB, encoding="utf-8")
+            p.chmod(0o755)
+        self.state_dir = self.root / "stub_state"
+        self.state_dir.mkdir()
+        self.project = self.root / "proj"
+        self.project.mkdir()
+        self.app_home = self.root / "app"
+        self.app_home.mkdir()
+        self._old_env = dict(os.environ)
+        os.environ["PATH"] = str(self.bin) + os.pathsep + os.environ["PATH"]
+        os.environ["HERDR_APP_HOME"] = str(self.app_home)
+        os.environ["FUGUE_ORCHESTRA_INLINE"] = "1"
+        os.environ["ORCH_TEST_STATE"] = str(self.state_dir)
+        os.environ["ORCH_SCENARIO"] = "full"
+        self.addCleanup(self._restore_env)
+        self.ws = desktop.Workspace(self.project)
+        self.processes = []
+        self.addCleanup(self._reap)
+
+    def _reap(self):
+        for process in self.processes:
+            process.wait(timeout=10)
+        self.processes.clear()
+
+    def _restore_env(self):
+        os.environ.clear()
+        os.environ.update(self._old_env)
+
+    def _req(self, payload: dict) -> dict:
+        nonce = uuid4().hex
+        write(self.ws.data / (nonce + ".json"), payload)
+        # Desktop requests ordinarily return from a short-lived process. Here
+        # the test owns the child handles until their worker leases are released.
+        popen = subprocess.Popen
+
+        def launch(*args, **kwargs):
+            proc = popen(*args, **kwargs)
+            self.processes.append(proc)
+            return proc
+
+        with patch.object(subprocess, "Popen", side_effect=launch):
+            return self.ws.request(nonce)
+
+    def _wait(self, run_id: str, timeout: float = 30.0) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            snap = self.ws.snapshot(run_id, False)
+            if not (snap.get("job") or {}).get("busy"):
+                self._reap()
+                return snap
+            time.sleep(0.1)
+        raise TimeoutError(f"Orchestra run {run_id} did not finish")
+
+    def _cfg(self, critics=None, debate_rounds=1):
+        return {
+            "plan_lead": "agy:gemini-4-neon-high",
+            "plan_critics": critics or ["codex:gpt-6.2-astra", "gemini:default"],
+            "plan_debate_rounds": debate_rounds,
+            "lead": "codex:gpt-6.2-sol",
+            "workers": [
+                {"id": "backend", "name": "后端实现", "kind": "code", "route": "codex:gpt-6.2-sol", "writable": True},
+                {"id": "report", "name": "汇报撰写", "kind": "doc", "route": "agy:gemini-4-neon-high", "writable": True},
+            ],
+            "review": "agy:claude-opus-5-5-high",
+            "fallback": "codex:gpt-6.2-astra",
+            "plan_gate": True,
+        }
+
+    def test_config_validation_and_persistence(self):
+        cfg = self._cfg()
+        saved = self._req({"action": "save_orchestra", "config": cfg, "global": True})
+        self.assertTrue(saved["saved"])
+        snap = self.ws.snapshot("", True)
+        self.assertEqual(snap["orchestra"]["plan_critics"], cfg["plan_critics"])
+        self.assertEqual(len(snap["orchestra"]["workers"]), 2)
+        with self.assertRaises(ValueError):
+            orchestra.validate_config({**cfg, "plan_critics": []})
+        with self.assertRaises(ValueError):
+            orchestra.validate_config({**cfg, "workers": []})
+        with self.assertRaises(ValueError):
+            orchestra.validate_config({**cfg, "workers": [cfg["workers"][0], cfg["workers"][0]]})
+
+        for invalid in (None, "false", 0, 1):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                orchestra.validate_config({**cfg, "workers": [{**cfg["workers"][0], "writable": invalid}]})
+
+    def test_partial_snapshot_and_symlink_preview(self):
+        for name in ("a", "b"):
+            (self.project / name).write_text("sample")
+        with self.assertRaises(ValueError):
+            orchestra.snapshot_files(self.project, limit=1)
+        other = self.root / "outside"
+        other.write_text("external-content")
+        (self.project / "link").symlink_to(other)
+        self.assertNotIn("external-content", orchestra.collect_diff_summary(self.project, ["link"]))
+
+    def test_dag_cycle_and_scope_helpers(self):
+        workers = self._cfg()["workers"]
+        good = orchestra.normalize_assignments(
+            [
+                {"worker_id": "backend", "instruction": "a", "depends_on": [], "allowed_paths": ["src/"], "verify_cmd": ""},
+                {"worker_id": "report", "instruction": "b", "depends_on": ["backend"], "allowed_paths": ["docs/"], "verify_cmd": ""},
+            ],
+            workers,
+        )
+        self.assertEqual(good[1]["depends_on"], ["backend"])
+        for change in ({"depends_on": ["backend"]}, {"depends_on": ["missing"]},
+                       {"allowed_paths": []}, {"allowed_paths": ["."]}, {"allowed_paths": "src"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                orchestra.normalize_assignments([{**good[0], **change}, good[1]], workers)
+        with self.assertRaises(ValueError):
+            orchestra.normalize_assignments(good + [good[0]], workers)
+        with self.assertRaisesRegex(ValueError, "循环依赖"):
+            orchestra.normalize_assignments(
+                [
+                    {"worker_id": "backend", "instruction": "a", "depends_on": ["report"], "allowed_paths": [], "verify_cmd": ""},
+                    {"worker_id": "report", "instruction": "b", "depends_on": ["backend"], "allowed_paths": [], "verify_cmd": ""},
+                ],
+                workers,
+            )
+        self.assertEqual(orchestra.check_scope(["src/a.py", "oops.txt"], ["src/"]), ["oops.txt"])
+        self.assertEqual(orchestra.check_scope(["any/file.py"], []), ["any/file.py"])
+        self.assertEqual(orchestra.check_scope([".src/a", "src/a"], ["src/"]), [".src/a"])
+        for bad in (".", "*", "..", "../src", "./", "/src", "src/../docs", ".git", "", "src//"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                orchestra.check_scope(["any/file.py"], [bad])
+
+    def test_full_lifecycle_council_scope_supervise_and_rework(self):
+        job = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": self._cfg(),
+            "gate": True,
+            "text": "实现 API 并输出汇报",
+        })
+        run_id = job["run"]
+        snap = self._wait(run_id)
+        self.assertIsNone(snap["job"].get("error"))
+        detail = snap["detail"]
+        self.assertEqual(detail["stage"], "confirm")
+        rounds = detail["orchestra"]["plan_rounds"]
+        self.assertEqual(len(rounds), 1)
+        self.assertEqual(len(rounds[0]["critiques"]), 2)
+        self.assertTrue(all(c["status"] == "done" for c in rounds[0]["critiques"]))
+
+        # Send plan revision feedback -> second council round
+        self._req({
+            "action": "feedback",
+            "mode": "orchestra",
+            "id": run_id,
+            "token": detail["token"],
+            "config": self._cfg(),
+            "text": "请补充边界测试说明",
+        })
+        snap2 = self._wait(run_id)
+        detail2 = snap2["detail"]
+        self.assertEqual(detail2["stage"], "confirm")
+        self.assertEqual(len(detail2["orchestra"]["plan_rounds"]), 2)
+        self.assertEqual(detail2["orchestra"]["plan_rounds"][0]["decision"], "feedback")
+
+        # Approve -> Lead assigns DAG -> backend triggers a verification nudge -> report runs after backend -> review revises report -> approve
+        self._req({
+            "action": "approve",
+            "mode": "orchestra",
+            "id": run_id,
+            "token": detail2["token"],
+            "config": self._cfg(),
+        })
+        snap3 = self._wait(run_id)
+        self.assertIsNone(snap3["job"].get("error"))
+        detail3 = snap3["detail"]
+        self.assertEqual(detail3["stage"], "complete")
+        board = detail3["orchestra"]["board"]
+        self.assertEqual(board["phase"], "done")
+        self.assertFalse((self.project / "oops.txt").exists())
+        self.assertTrue((self.project / "src/api.py").is_file())
+        self.assertTrue((self.project / "docs/REPORT.md").is_file())
+
+        counters = read(self.state_dir / "counters.json")
+        # Backend ran twice (initial + nudge for missing verification); was NOT re-run during report-only rework!
+        self.assertEqual(counters["worker_backend"], 2)
+        # Report ran twice (initial after backend + targeted rework after review round 1)
+        self.assertEqual(counters["worker_report"], 2)
+        self.assertEqual(counters["review"], 2)
+        self.assertEqual(len(board["audits"]), 2)
+        self.assertEqual(board["audits"][-1]["status"], "approve")
+        self.assertTrue(any(ev["decision"] == "nudge" for ev in board["supervision_log"]))
+        self.assertTrue(any(ev["event"] == "rework" for ev in board["supervision_log"]))
+
+        # Manual nudge on backend should also refresh dependent report!
+        self._req({
+            "action": "orchestra_control",
+            "op": "nudge",
+            "workerId": "backend",
+            "id": run_id,
+            "token": detail3["token"],
+            "text": "请再递增版本号",
+        })
+        snap4 = self._wait(run_id)
+        self.assertEqual(snap4["detail"]["stage"], "complete")
+        counters2 = read(self.state_dir / "counters.json")
+        self.assertEqual(counters2["worker_backend"], 3)
+        self.assertEqual(counters2["worker_report"], 3)
+
+    def test_lead_supervise_needs_input_and_resume(self):
+        os.environ["ORCH_SCENARIO"] = "needs_input"
+        job = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": {**self._cfg(critics=["codex:gpt-6.2-astra"]), "plan_gate": False},
+            "gate": False,
+            "text": "实现接口",
+        })
+        run_id = job["run"]
+        snap = self._wait(run_id)
+        detail = snap["detail"]
+        self.assertEqual(detail["stage"], "input")
+        q = detail["question"]
+        self.assertIn("v2", q["question"])
+
+        self._req({
+            "action": "answer",
+            "mode": "orchestra",
+            "id": run_id,
+            "token": detail["token"],
+            "questionId": q["id"],
+            "text": "使用 v2",
+        })
+        snap2 = self._wait(run_id)
+        self.assertIsNone(snap2["job"].get("error"))
+        self.assertEqual(snap2["detail"]["stage"], "complete")
+
+    def test_multi_round_plan_debate_and_early_consensus(self):
+        # 3 full debate rounds with 1 critic
+        job = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": self._cfg(critics=["codex:gpt-6.2-astra"], debate_rounds=3),
+            "gate": True,
+            "text": "多轮讨论研究方案",
+        })
+        snap = self._wait(job["run"])
+        self.assertIsNone(snap["job"].get("error"))
+        self.assertEqual(snap["detail"]["stage"], "confirm")
+        debates = snap["detail"]["orchestra"]["plan_rounds"][0]["debates"]
+        self.assertEqual(len(debates), 3)
+        self.assertEqual([d["round"] for d in debates], [1, 2, 3])
+
+        # Early consensus on round 2 of 3
+        os.environ["ORCH_SCENARIO"] = "early_consensus"
+        job2 = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": self._cfg(critics=["codex:gpt-6.2-astra"], debate_rounds=3),
+            "gate": True,
+            "text": "提前达成共识测试",
+        })
+        snap2 = self._wait(job2["run"])
+        self.assertIsNone(snap2["job"].get("error"))
+        debates2 = snap2["detail"]["orchestra"]["plan_rounds"][0]["debates"]
+        self.assertEqual(len(debates2), 2)
+        self.assertEqual(debates2[-1]["critiques"][0]["verdict"], "agree")
+
+    def test_review_quota_fallback(self):
+        os.environ["ORCH_SCENARIO"] = "quota_fallback"
+        job = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": {**self._cfg(critics=["codex:gpt-6.2-astra"]), "plan_gate": False},
+            "gate": False,
+            "text": "实现并验证额度兜底",
+        })
+        run_id = job["run"]
+        snap = self._wait(run_id)
+        self.assertIsNone(snap["job"].get("error"))
+        detail = snap["detail"]
+        self.assertEqual(detail["stage"], "complete")
+        audits = detail["orchestra"]["board"]["audits"]
+        self.assertEqual(audits[-1]["role"], "fallback")
+        self.assertEqual(audits[-1]["route"], "codex:gpt-6.2-astra")
+
+
+if __name__ == "__main__":
+    unittest.main()

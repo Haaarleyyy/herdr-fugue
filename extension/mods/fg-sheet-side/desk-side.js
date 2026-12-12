@@ -7,10 +7,10 @@ const leaf=s=>s?.split("/").pop()||"项目";
 const line=(s,n,c)=>div().min_w(0).text_size(n).text_color(c).truncate().child(s);
 const icon=(name,color,size=15)=>svg(name==="usage"?"mods/fg-rail/usage.svg":"mods/workspace-chrome/"+name+".svg")
   .size(size).flex_none().text_color(color);
-const agentNames={codex:"Codex",claude:"Claude",agy:"AGY",gemini:"Gemini",team:"多模型协作",parallel:"并行问答",dispatch:"主控调度"};
+const agentNames={codex:"Codex",claude:"Claude",agy:"AGY",gemini:"Gemini",team:"多模型协作",orchestra:"深度编排",parallel:"并行问答",dispatch:"主控调度"};
 function agentPic(agent,t){
   if(!agentNames[agent])return icon("comment",t.muted,13);
-  if(agent==="dispatch"||agent==="team"||agent==="parallel")return icon("layers",t.muted,14);
+  if(agent==="dispatch"||agent==="team"||agent==="parallel"||agent==="orchestra")return icon("layers",t.muted,14);
   if(agent==="gemini")return svg("icons/gemini.svg").size(14).flex_none().text_color(t.foreground);
   return image("icons/"+(agent==="agy"?"antigravity":agent)+".svg").size(14).flex_none();
 }

@@ -32,7 +32,7 @@ else:
         assert '--json-schema' not in a
         fields=None
 route=n+':'+(arg('--model') if '--model' in a else 'default')
-if '你是主控。请按用户要求拆分' in p:
+if '你是主控。请按用户要求拆分' in p or '你是主控，正在主持第' in p:
     example=json.loads(p.splitlines()[-1])
     assert not fields or set(example)==set(fields)
     assert 'task0' in example
@@ -71,9 +71,9 @@ def check(tmp):
         key=uuid.uuid4().hex
         write(ws.data/(key+'.json'),args)
         return ws.request(key)
-    def start(*agents,lead='codex:default'):
+    def start(*agents,lead='codex:default',rounds=1):
         nonlocal run
-        item=request(action='start',route=lead,mode='ask',delegates=[k+':default' for k in agents],text='测试读文件')
+        item=request(action='start',route=lead,mode='ask',delegates=[k+':default' for k in agents],rounds=rounds,text='测试读文件')
         run=item['run']
     run=''
     def ctrl(op,index=0):
@@ -133,6 +133,11 @@ def check(tmp):
     d=done()
     assert d['stage']=='complete'
     assert len(set(m['messages'][0]['terminal'] for m in d['dispatch']['members']))==2
+    start('agy', rounds=3)
+    d=done()
+    assert d['stage']=='complete' and d['dispatch']['rounds']==3
+    assert len(d['dispatch']['round_notes'])==2
+    assert len([m for m in d['dispatch']['members'][0]['messages'] if m['role']=='ask'])==3
     (proj/'agy.hold').touch();(proj/'agy.entered').unlink()
     start('agy')
     s=waituntil(lambda:(proj/'agy.entered').exists())
@@ -150,9 +155,10 @@ def check(tmp):
         if lead.startswith('agy:'):
             (bin/'codex').unlink()
             assert not shutil.which('codex')
-        start('agy','gemini',lead=lead)
+        start('agy','gemini',lead=lead,rounds=2)
         d=done()
         assert d['stage']=='complete' and d['route']==lead
+        assert len(d['dispatch']['round_notes'])==1 and d['dispatch']['current_round']==2
         assert [m['task'] for m in d['dispatch']['members']]==['Check task0','Check task1']
         for marker in ('planned-by','merged-by'):
             assert (proj/marker).read_text()==lead.split('@')[0]
@@ -172,6 +178,34 @@ def check(tmp):
     assert d['stage']=='dispatch' and not (proj/'agy.entered').exists()
     assert not (proj/'.herdr-flow').exists()
     print('DISPATCH PASS',flush=True)
+def check_orchestra():
+    # The Core server does not inherit later environment changes from the desktop.
+    import test_orchestra as fixtures
+    case = fixtures.OrchestraTest()
+    original = fixtures.STUB
+    fixtures.STUB = original.replace('Path(os.environ["ORCH_TEST_STATE"])',
+                                     'Path(sys.argv[0]).parent.parent / "stub_state"')
+    try:
+        case.setUp()
+        os.environ.pop("FUGUE_ORCHESTRA_INLINE", None)
+        cfg = case._cfg(critics=["codex:default"])
+        cfg["lead"] = "gemini:default"
+        for cli in ("codex", "agy", "gemini", "claude"):
+            assert Path(shutil.which(cli)) == case.bin / cli
+        job = case._req(dict(action="start", mode="orchestra", text="Implement and verify",
+                             gate=False, config=cfg))
+        snap = case._wait(job["run"], timeout=60)
+        assert not snap["job"].get("error"), snap["job"].get("error")
+        board = snap["detail"]["orchestra"]["board"]
+        assert snap["detail"]["stage"] == "complete", [w["error"] for w in board["workers"]]
+        assert all(w["terminal"] and w["status"] == "done" for w in board["workers"])
+        assert "汇报 v2" in (case.project / "docs/REPORT.md").read_text()
+        print("ORCHESTRA PASS", flush=True)
+    finally:
+        fixtures.STUB = original
+        case.doCleanups()
+
+
 if not hc:sys.exit("需要 Herdr Core（hc）")
 with tempfile.TemporaryDirectory(dir='/private/tmp') as f:
     tmp=Path(f);env=sandbox(tmp)
@@ -179,7 +213,9 @@ with tempfile.TemporaryDirectory(dir='/private/tmp') as f:
     sys.path.insert(0,str(tmp/"engine"))
     from desktop import Workspace, read, write
     os.environ.clear();os.environ.update(env)
-    try:check(tmp)
+    try:
+        check_orchestra()
+        check(tmp)
     finally:
         if (tmp/'hc.sock').exists():
             subprocess.run([hc,'server','stop'],env=env,timeout=20,capture_output=True)

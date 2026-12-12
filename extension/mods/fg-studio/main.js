@@ -7,6 +7,7 @@ import { toggleActivity } from "./activity.js";
 import { answerText } from "./question.js";
 import { binChanged, background, publish, restore, draftKey } from "./workspace.js";
 import { chat } from "./chat.js";
+import { cloneOrchestra } from "./orchestra.js";
 
 const FLOW=appHome()+"/data/fg-studio/engine/flow";
 const SOLO={codex:"codex:default",agy:"agy:default",claude:"claude:default",gemini:"gemini:default"};
@@ -21,9 +22,14 @@ export default class Studio extends View {
     this.w=700; this.h=550;
     this.page="chat"; this.hfilter="all"; this.filter="codex";
     this.mode=this.source?"ask":"team"; this.gate=true; this.routes={}; this.route=SOLO[this.source]||SOLO.codex;
-    this.dispatch=null;this.childKey="";this.unfolded={};this.childDrafts={};
+    this.dispatch=null;this.dispatchRounds=1;this.childKey="";this.unfolded={};this.childDrafts={};
     this.childInput=TextareaState.new({placeholder:"只追问这个子任务…",rows:2});
     this.childInput.on("change",(_e,c)=>{if(this.childKey)this.childDrafts[this.childKey]=this.childInput.value();c.notify();});
+    this.orchestra=null;this.orchOpen={};this.orchNudgeId="";
+    this.orchWorkerName=InputState.new({placeholder:"自定义工位名"});
+    this.orchWorkerName.on("change",(_e,c)=>c.notify());
+    this.orchNudgeInput=TextareaState.new({placeholder:"输入对该工位的纠偏指令…",rows:2});
+    this.orchNudgeInput.on("change",(_e,c)=>c.notify());
     this.agents={};this.parallel=null;this.refs=[];
     this.blank="";this.drafts={}; this.files=[]; this.job={}; this.epoch=0;
     this.input=TextareaState.new({placeholder:"描述任务或提出问题…",rows:3});
@@ -75,6 +81,7 @@ export default class Studio extends View {
         if(cmd==="new") this.newChat(c);
         if(cmd==="dispatch"&&!this.detail&&!this.busy())this.pickAgent("dispatch",c);
         if(cmd.startsWith("lead-")&&this.page==="chat")this.selectLead(cmd.slice(5));
+        if(cmd==="orchestra"&&!this.detail&&!this.busy())this.pickAgent("orchestra",c);
         if(cmd==="parallel"&&!this.detail&&!this.busy())this.pickAgent("parallel",c);
         if(cmd.startsWith("agent-")&&(!this.detail||this.detail.stage==="complete")&&!this.busy()){
           const name=cmd.slice(6);
@@ -133,13 +140,20 @@ export default class Studio extends View {
   pickAgent(b,c) {
     const current=this.route?.split(":")[0];
     if(current)this.agents[current]=this.route;
+    if(b==="orchestra"){
+      if(this.detail)return;
+      this.dispatch=null;this.parallel=null;this.source="";this.mode="orchestra";
+      this.orchestra=this.orchestra||cloneOrchestra(this.data?.orchestra);
+      this.gate=this.orchestra?.plan_gate??true;
+      this.publish();c.notify();return;
+    }
     if(b==="dispatch"){
       if(this.detail)return;
       if(this.dispatch)return;
       const available=LEADS.filter(k=>this.data?.health?.some(s=>s.cmd===k&&s.ok));
       const lead=available[0]||LEADS[0], first=available.find(k=>k!==lead)||lead;
       this.parallel=null;this.refs=[];this.mode="ask";this.source=lead;this.route=this.agentRoute(lead);
-      this.dispatch=[this.agentRoute(first)];
+      this.dispatch=[this.agentRoute(first)];this.dispatchRounds=1;
       this.publish();c.notify();return;
     }
     this.dispatch=null;
@@ -154,7 +168,7 @@ export default class Studio extends View {
     }else if(this.parallel){
       this.parallel=this.parallel.includes(b)?this.parallel.filter(k=>k!==b):[...this.parallel,b];
     }else{
-      if(this.mode==="team"||b!==current)this.mode="ask";
+      if(this.mode==="team"||this.mode==="orchestra"||b!==current)this.mode="ask";
       this.route=this.agentRoute(b);this.source=b;this.refs=[];
     }
     this.publish();c.notify();
@@ -171,18 +185,29 @@ export default class Studio extends View {
   resetConfig() {
     if(!this.data)return;
     this.routes={...(this.detail?.routes||this.data.routes)};
-    this.gate=this.detail?.gate??this.data.gate;
+    this.orchestra=cloneOrchestra(this.detail?.orchestra?.config||this.data.orchestra);
+    this.gate=this.detail?.gate??(this.mode==="orchestra"?this.orchestra?.plan_gate:this.data.gate)??true;
     this.route=this.detail?.route||SOLO[this.source]||this.routes.build||SOLO.codex;
     this.global=false;
   }
   missing() {
     if(!this.data?.health)return [];
-    const required=this.dispatch?[this.route,...this.dispatch]:this.parallel?this.parallel.map(k=>this.agentRoute(k)):this.mode==="team"?[this.routes.plan,this.routes.build,this.routes.review]:[this.route];
+    const required=this.dispatch?[this.route,...this.dispatch]:this.parallel?this.parallel.map(k=>this.agentRoute(k)):this.mode==="orchestra"&&this.orchestra?[this.orchestra.plan_lead,...this.orchestra.plan_critics,this.orchestra.lead,...this.orchestra.workers.map(w=>w.route),this.orchestra.review]:this.mode==="team"?[this.routes.plan,this.routes.build,this.routes.review]:[this.route];
     return [...new Set(required.filter(Boolean).map(v=>v.split(":")[0]))]
       .filter(b=>!this.data.health.some(s=>s.cmd===b&&s.ok));
   }
   useLocal(backend) {
     const route=backend+":default";
+    if(this.mode==="orchestra"&&this.orchestra){
+      this.orchestra.plan_lead=route;
+      this.orchestra.plan_critics=this.orchestra.plan_critics.map(()=>route);
+      this.orchestra.lead=route;
+      this.orchestra.workers=this.orchestra.workers.map(w=>({...w,route}));
+      this.orchestra.review=route;
+      this.orchestra.fallback=route;
+      this.gate=true;
+      return;
+    }
     if(this.mode==="team") {
       this.routes=Object.fromEntries(Object.keys(this.routes).map(k=>[k,route]));
       this.gate=true;
@@ -297,7 +322,7 @@ export default class Studio extends View {
           }
         }
         if(signature(running)!==signature(active)||job.busy!==old.busy||job.key!==old.key||
-           (job.busy&&job.dispatch&&Date.now()-(this.checked||0)>1700)||job.started!==old.started||job.stage!==old.stage||
+           (job.busy&&(job.dispatch||job.mode==="orchestra")&&Date.now()-(this.checked||0)>1700)||job.started!==old.started||job.stage!==old.stage||
            (running.length&&Date.now()-(this.checked||0)>15000)) {
           this.checked=Date.now();
           this.load(run||"",ctx);
@@ -306,6 +331,41 @@ export default class Studio extends View {
         }
       }catch(e){if(this.epoch===epoch&&!this.pending)this.load(this.detail?.id||"",ctx);}
       finally {this.polling=false;}
+    });
+  }
+  saveOrchestra(c) {
+    if(!this.data||!this.orchestra||this.pending||this.loading)return;
+    const nonce=this.data.nonce;
+    const cfg={...this.orchestra,plan_gate:this.gate};
+    const req={action:"save_orchestra",config:cfg,global:!!this.global};
+    this.pending=true;this.error="";
+    c.spawn(async ctx=>{
+      try{
+        await writeTextFile(this.data.data+"/"+nonce+".json",JSON.stringify(req),null);
+        const r=await this.bridge("request",nonce);
+        this.data.orchestra=cloneOrchestra(r.config||cfg);
+        this.orchestra=cloneOrchestra(r.config||cfg);
+        this.global=false;
+        notify({title:"已保存深度编排默认配置",level:"success"});
+      }catch(e){this.error=String(e.message||e);}
+      finally{this.pending=false;ctx.notify();}
+    });
+  }
+  orchestraControl(op,workerId,c) {
+    if(this.detail?.mode!=="orchestra"||this.pending||this.loading)return;
+    const id=this.detail.id,nonce=this.data.nonce;
+    const text=op==="nudge"?this.orchNudgeInput.value().trim():"";
+    const req={action:"orchestra_control",op,workerId,text,executionId:this.detail.orchestra.board.execution_id,key:this.job.key,id,token:this.detail.token};
+    this.pending=true;this.error="";
+    c.spawn(async ctx=>{
+      try{
+        await writeTextFile(this.data.data+"/"+nonce+".json",JSON.stringify(req),null);
+        await this.bridge("request",nonce);
+        if(op==="nudge"){this.orchNudgeId="";this.orchNudgeInput.set_value("");}
+        this.pending=false;
+        this.load(id,ctx);
+      }catch(e){this.error=String(e.message||e);}
+      finally{this.pending=false;ctx.notify();}
     });
   }
   member(op,index,c) {
@@ -338,18 +398,24 @@ export default class Studio extends View {
     const req={action,key:this.job.key,mode:this.mode,route:this.route,routes:this.routes,gate:this.gate,global:!!this.global,
       text:sends?text+(this.files.length?"\n\n参考本机文件：\n"+this.files.join("\n"):""):"",
       replaceRoutes:["resume","approve","feedback"].includes(action) && !!detail?.routes && Object.keys(this.routes).some(k=>this.routes[k]!==detail.routes[k])};
+    if(this.mode==="orchestra"||detail?.mode==="orchestra"){
+      req.config=this.orchestra?{...this.orchestra,plan_gate:this.gate}:undefined;
+      req.replaceConfig=["resume","approve","feedback"].includes(action)&&!!detail?.orchestra&&JSON.stringify(req.config)!==JSON.stringify(detail.orchestra.config);
+    }
     if(action==="start"){
       req.draft=this.blank;
       if(this.dispatch){
         if(!this.dispatch.length||this.missing().length||this.data.core===false)return;
         req.mode="ask";
         req.delegates=[...this.dispatch];
+        req.rounds=this.dispatchRounds||1;
       }
+      if(this.mode==="orchestra"&&(!this.orchestra||this.missing().length))return;
       if(this.parallel){
         req.action="parallel";req.mode="ask";req.parallel=this.parallel.map(b=>this.agentRoute(b));
       }
     }else if(detail){req.id=detail.id;req.token=detail.token;}
-    if(["start","follow"].includes(action)&&this.mode==="team")req.refs=[...(this.refs||[])];
+    if(["start","follow"].includes(action)&&(this.mode==="team"||this.mode==="orchestra"))req.refs=[...(this.refs||[])];
     if(["answer","allow_once","decline","end_input"].includes(action)){
       if(!detail?.question)return;
       req.questionId=detail.question.id;
