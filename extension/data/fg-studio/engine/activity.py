@@ -88,13 +88,18 @@ def _command(command):
         words = shlex.split(command[:4096])
         if len(words) >= 3 and Path(words[0]).name in ("bash", "sh", "zsh") and words[1] in ("-lc", "-c"):
             command = words[2]
-        lexer = shlex.shlex(command[:4096], posix=True, punctuation_chars=";&|")
+        # A terminal often sends one multi-line script. Preserve unquoted
+        # newlines so a leading cd/date does not mask the operation after it.
+        lexer = shlex.shlex(command[:4096], posix=True, punctuation_chars=";&|\n")
+        lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
-        words = list(lexer)
+        words = [w.strip("\n") or ";" for w in lexer]
+        while words and words[0] == ";":
+            words.pop(0)
         # Skip shell setup without ever displaying the working directory or arguments.
-        while words and words[0] in ("cd", "pwd", "set", "export"):
+        while words and words[0] in ("cd", "pwd", "set", "export", "date"):
             end = next((i for i, word in enumerate(words) if word in ("&&", ";")), None)
-            if end is None:
+            if end is None or end == len(words) - 1:
                 break
             words = words[end + 1:]
     except ValueError:
@@ -106,6 +111,8 @@ def _command(command):
         return "remote", "执行远程命令"
     if CHECK.search(command[:2048]):
         return "check", "运行检查"
+    if op == "date":
+        return "check", "查看系统时间"
     if op in ("ls", "tree", "pwd"):
         return "read", "浏览目录"
     if op == "sed" and any(w.startswith("-i") for w in words[1:]):
@@ -222,9 +229,9 @@ class Activity:
             return
         event = _event(obj)
         if event:
-            self._record(*event)
+            self._record(*event, shell=_obj(obj.get("item")).get("type") == "command_execution")
 
-    def _record(self, key, tag, phase, duration):
+    def _record(self, key, tag, phase, duration, shell=False):
         if not tag:
             return
         if not isinstance(key, (str, int)):
@@ -232,6 +239,8 @@ class Activity:
         if key not in self.rows:
             self.count += 1
         self.rows[key] = {"kind": tag[0], "label": tag[1], "phase": phase, "seconds": duration}
+        if shell:
+            self.rows[key]["shell"] = True
         if len(self.rows) > LIMIT:
             self.rows.pop(next(iter(self.rows)))
 
@@ -287,7 +296,8 @@ def display_messages(folder: Path, messages: list) -> list:
     event sequence. Skip large histories rather than delay opening a chat.
     """
     def generic(row):
-        return row.get("kind") == "tool" and row.get("label") == "调用工具"
+        return (row.get("kind") == "tool" and row.get("label") == "调用工具"
+                or row.get("kind") == "run" and row.get("label") == "运行命令" and not row.get("shell"))
 
     wanted = {m["text"] for m in messages if str(m.get("route", "")).startswith("codex:")
               and any(generic(row) for row in (m.get("activity") or {}).get("rows", []))}

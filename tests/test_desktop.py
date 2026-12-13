@@ -224,6 +224,18 @@ activity(2,"DONE","mcp_agy-fast_fast_batch_search",{"queries":[{"pattern":"hidde
         (second/"answer.json").write_text(json.dumps({"summary":"ok"}))
         self.assertEqual(display_messages(folder,msgs),msgs)
 
+    def test_multiline_commands_report_the_action_not_shell_setup(self):
+        from activity import saved_activity
+        commands = ["date '+%T'\ncd /HIDDEN\ntail -n 100 HIDDEN", "cd /HIDDEN &&\nls -l",
+                    "cd /HIDDEN\npython3 -c 'print(1)'", "cd /HIDDEN;\n\ngrep HIDDEN file"]
+        events = [dict(type="item.completed",item=dict(type="command_execution",id=i,command=c))
+                  for i,c in enumerate(commands)]
+        (self.p/"stdout.log").write_text("".join(json.dumps(o)+"\n" for o in events))
+        rows=saved_activity(self.p.resolve())["rows"]
+        self.assertTrue(all(r["shell"] for r in rows))
+        self.assertEqual([r["label"] for r in rows],["查看文件末尾","浏览目录","运行 Python 脚本","查找文件或匹配内容"])
+        self.assertNotIn("HIDDEN",str(rows))
+
     def test_streaming_provider_tools_and_final_answer(self):
         self.steps(["claude","default","ready","Claude reply"], ["gemini","default","ready","Gemini reply"])
         self.send("start",mode="ask",route="claude:default")

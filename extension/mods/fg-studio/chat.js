@@ -42,9 +42,7 @@ function message(d,m,i) {
 }
 function progress(d) {
   const t=theme(), j=d.job;
-  const active=j.activity?.rows?.filter(r=>r.phase==="active")||[];
-  const status=active.length?"正在"+phaseName(d,j.stage)+" · "+active.length+" 项操作进行中":
-    j.activity?.count?"等待下一步或回复":"正在"+phaseName(d,j.stage);
+  const status="正在"+phaseName(d,j.stage);
   return h_flex().items_center().gap(9).flex_none().h(45)
     .child(glyph("spinner",16,t.accent).spin(920)).child(line(d.stopping?"正在停止":j.queued?"排队中 · 等待同项目任务结束":status,13,t.muted))
     .when(!!(j.started||j.at),el=>el.child(line(elapsed(j.started||j.at),12,t.dim))).child(gap())

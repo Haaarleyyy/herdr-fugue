@@ -21,49 +21,114 @@ const dark=t=>{
 };
 const color=(k,t)=>(types[k]||types.tool)[dark(t)?3:2];
 
-// Each turn owns its disclosure. The transcript is the only scroll container.
-function row(step,live,t) {
-  const [name,icon]=types[step.kind]||types.tool,ink=color(step.kind,t);
-  const running=live&&step.phase==="active",failed=step.phase==="error";
-  const note=step.kind==="progress",done=step.phase==="done";
-  const label=step.label;
-  const prefix=!note&&(/^(GitHub · |Git · )/.test(label)||/\.[a-zA-Z0-9]{1,12}$/.test(label));
-  const state=failed?"未完成":running?"进行中":done?duration(step.seconds):"状态未知";
-  const end=failed?(dark(t)?"#FF9585":"#C94E3B"):running?ink:t.dim;
-  return h_flex().w_full().min_w(0).flex_none().gap(8).py(note?4:1)
-    .child(h_flex().w(17).h(21).items_center().justify_center().flex_none().child(glyph(icon,14,ink)))
-    .when(prefix,e=>e.child(line(name,12,ink).font_medium().flex_none().pt(2)))
-    .child(div().flex_1().min_w(0).text_size(note?13.5:12.5).line_height("21px")
-      .text_color(prefix?t.muted:ink).child(label))
-    .when(!note,e=>e.child(h_flex().gap(6).h(21).flex_none().items_center()
-      .when(!!state,x=>x.child(line(state,11.5,end)))
-      .child(running?glyph("spinner",12,ink).spin(870):glyph(failed?"x":done?"check":"minus",12,failed?end:ink))));
+// A public update is a paragraph. Everything the client did until its next
+// update belongs to one quiet disclosure, scoped to this turn and agent.
+function segments(rows) {
+  const parts=[];
+  for(const r of rows){
+    if(r.kind==="progress")parts.push({text:r.label});
+    else {
+      if(!parts[parts.length-1]?.tools)parts.push({tools:[]});
+      parts[parts.length-1].tools.push(r);
+    }
+  }
+  return parts;
+}
+
+function groups(tools) {
+  const list=[];
+  for(const r of tools){
+    const last=list[list.length-1];
+    if(last&&last.label===r.label&&last.kind===r.kind&&last.phase===r.phase)last.count++;
+    else list.push({...r,count:1});
+  }
+  return list;
+}
+
+const isCommand=r=>r.shell||r.kind==="run"||r.kind==="remote";
+const describe=r=>/^(GitHub · |Git · )/.test(r.label)||/\.[a-zA-Z0-9]{1,12}$/.test(r.label)
+  ?(types[r.kind]||types.tool)[0]+" "+r.label:r.label;
+const note=text=>div().w_full().min_w(0).flex_none().text_size(14).line_height("22px").py(2).child(text);
+
+function detail(step,live,t) {
+  const ink=color(step.kind,t),failed=step.phase==="error";
+  const state=failed?"未完成":step.phase==="done"?(step.count===1?duration(step.seconds):""):
+    live&&step.phase==="active"?"进行中":"状态未知";
+  return h_flex().w_full().min_w(0).items_center().gap(7).flex_none().py(2)
+    .child(glyph((types[step.kind]||types.tool)[1],13,ink))
+    .child(line(describe(step)+(step.count>1?" × "+step.count:""),12.5,t.muted).flex_1().tooltip(step.label))
+    .when(!!state,e=>e.child(line(state,11.5,failed?warning(t):t.dim).flex_none()));
+}
+const warning=t=>dark(t)?"#FF9585":"#BC412E";
+
+function summary(tools,live) {
+  const active=live?tools.filter(r=>r.phase==="active"):[];
+  const failed=tools.filter(r=>r.phase==="error").length;
+  const done=tools.filter(r=>r.phase==="done").length;
+  const n=tools.length,unknown=n-done-failed-active.length;
+  const problem=[failed&&failed+" 项未完成",unknown&&unknown+" 项状态未知"].filter(Boolean).join(" · ");
+  const current=active[active.length-1]||tools[n-1];
+  let text;
+  if(active.length){
+    text="正在"+describe(current);
+    if(active.length>1)text+="（"+active.length+" 项进行中）";
+    if(done)text+=" · 已完成 "+done+" 项";
+  }else if(n===1)text=describe(current);
+  else if(tools.every(isCommand))text=(done===n?"已运行 ":"共 ")+n+" 条命令";
+  else if(tools.every(r=>r.label===current.label&&r.kind===current.kind))text=describe(current)+" × "+n;
+  else text=(done===n?"已完成 ":"共 ")+n+" 项操作 · "+describe(current);
+  return {text,problem,current};
+}
+
+function disclosure(d,key,text,problem,kind,content) {
+  const t=theme(),open=!!d.traceOpen?.[key];
+  let head=h_flex().min_w(0).items_center().gap(6).flex_none().py(2)
+    .child(glyph((types[kind]||types.tool)[1],13,color(kind,t)))
+    .child(line(text,12.5,t.muted).flex_initial())
+    .when(!!problem,e=>e.child(line(problem,12,warning(t)).flex_none()));
+  if(!content)return head;
+  head=head.child(glyph(open?"chevron-down":"chevron-right",12,t.dim)).rounded(5).hover(x=>x.bg(t.hover));
+  return v_flex().w_full().min_w(0).flex_none().gap(4)
+    .child(clickable(head,"steps-"+key,()=>{d.traceOpen[key]=!open;},open?"收起操作详情":"展开操作详情"))
+    .when(open,e=>e.child(v_flex().pl(19).gap(3).flex_none().children(content())));
 }
 
 export function inlineActivity(d,key,a,live=false) {
-  const t=theme(),rows=a?.rows||[],n=rows.length;
-  const open=d.traceOpen?.[key]??live;
-  const hidden=open?0:Math.max(0,n-2);
-  const partial=a?.partial||a?.count>n;
-  const label=open?"收起较早的步骤":"展开前 "+hidden+" 步";
-  return v_flex().w_full().min_w(0).flex_none().gap(3)
-    .when(n>2&&(!live||hidden||n>6),e=>e.child(clickable(h_flex().items_center().gap(5).h(22).flex_none().rounded(5).hover(x=>x.bg(t.hover))
-      .child(glyph(open?"chevron-down":"chevron-right",12,t.dim)).child(line(label,11.5,t.dim)),
-      "steps-"+key,()=>{d.traceOpen[key]=!open;},label)))
-    .when(partial&&(!hidden||n<=2),e=>e.child(line("仅保留最近 "+n+" 步",11.5,t.dim)))
-    .children(rows.slice(hidden).map(r=>row(r,live,t)))
-    .when(live&&!n,e=>e.child(line("等待客户端返回进度或回复…",12,t.dim)));
+  const t=theme(),rows=a?.rows||[],parts=segments(rows);
+  const partial=a?.partial||a?.count>rows.length;
+  const view=v_flex().w_full().min_w(0).flex_none().gap(6)
+    .when(partial,e=>e.child(line("仅显示最近 "+rows.length+" 条记录",11.5,t.dim)));
+  if(!rows.length)return view;
+  // On completion the answer takes precedence. Reveal earlier updates in
+  // chronological order without adding another scroll area or a window.
+  if(!live&&rows.length>1){
+    const tools=rows.filter(r=>r.kind!=="progress");
+    const {text,problem,current}=tools.length?summary(tools,false):{text:"查看 "+rows.length+" 条进度说明"};
+    return view.child(disclosure(d,key,text,problem,current?.kind||"progress",()=>parts.flatMap(p=>
+      p.tools?groups(p.tools).map(r=>detail(r,false,t)):[note(p.text)])));
+  }
+  let index=0;
+  return view.children(parts.map(p=>{
+    if(!p.tools)return note(p.text);
+    const id=index++===0?key:key+"-batch-"+index;
+    const {text,problem,current}=summary(p.tools,live);
+    const details=p.tools.length>1?()=>groups(p.tools).map(r=>detail(r,live,t)):null;
+    return disclosure(d,id,text,problem,current.kind,details);
+  }));
 }
 
 const liveKey=j=>"live-"+j.key+"-"+j.started+"-"+j.stage;
 export function toggleActivity(d) {
   const j=d.job;
   if(j.run===d.detail?.id&&j.busy){
-    const key=liveKey(j);
-    d.traceOpen[key]=!(d.traceOpen[key]??true);
+    const batches=segments(j.activity?.rows||[]).filter(p=>p.tools);
+    const i=batches.findLastIndex(p=>p.tools.length>1);
+    if(i<0)return;
+    const key=liveKey(j)+(i?"-batch-"+(i+1):"");
+    d.traceOpen[key]=!d.traceOpen[key];
     return;
   }
-  const i=d.detail?.messages?.findLastIndex(m=>m.activity?.rows?.length>2);
+  const i=d.detail?.messages?.findLastIndex(m=>m.activity?.rows?.length>1);
   if(i>=0){
     const key=d.detail.id+"-"+i;
     d.traceOpen[key]=!d.traceOpen[key];
