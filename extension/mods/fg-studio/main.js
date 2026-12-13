@@ -442,7 +442,8 @@ export default class Studio extends View {
       }
     }else if(detail){req.id=detail.id;req.token=detail.token;}
     if(["start","follow"].includes(action)&&(this.mode==="team"||this.mode==="orchestra"))req.refs=[...(this.refs||[])];
-    if(intent!=="plain"&&["start","follow","reply"].includes(action)&&offerTimer(this,c,req,action,intent==="schedule"))return;
+    if(intent==="plain")req.plainMessage=true;
+    else if(["start","follow","reply"].includes(action)&&offerTimer(this,c,req,action,intent==="schedule"))return;
     if(["answer","allow_once","decline","end_input"].includes(action)){
       if(!detail?.question)return;
       req.questionId=detail.question.id;

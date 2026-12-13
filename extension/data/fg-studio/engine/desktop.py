@@ -758,8 +758,15 @@ class Worker:
         state.update(next=role, mode=mode, route=route)
         write(file, state)
         self.bind(run)
-        turns = [("用户" if m["role"] == "user" else "助手") + "：" + m["text"]
-                 for m in state["messages"][:-1]]
+
+        def history_turn(message):
+            if message.get("proposal"):
+                return "助手（历史建议，不代表用户已确认）：" + message["proposal"]
+            if message.get("scheduledAt"):
+                return "历史定时执行：" + message["text"]
+            return ("用户" if message["role"] == "user" else "助手") + "：" + message["text"]
+
+        turns = [history_turn(m) for m in state["messages"][:-1]]
         previous = "\n".join(turns)
         # A long series of checks must not push the experiment description
         # out of the context window. Store an index, never a copied transcript.
@@ -787,17 +794,20 @@ class Worker:
                 statuses.append("finished")
                 output += "仅当可靠数据明确表明用户所监测的整个任务已结束时，改用 status=finished 并汇报最终结果，结束后续巡检。单个阶段结束、暂时无更新、数据过期或无法访问均用 ready。"
         elif req["action"] in ("start", "reply", "follow") and not req.get("batch"):
-            # Let the model normalize free-form requests that the fast local
-            # parser missed. The only effect is a user-reviewable proposal.
-            statuses.append("schedule")
-            plans = [dict(name=p["name"], rule=p["rule"], state=p["state"])
-                     for p in schedules.chat_plans(ws, run)]
-            output += ("\n赋格支持本对话内的定时任务。仅当用户最新消息明确要求创建或管理定时工作时，改用 status=schedule，"
-                       "summary 仅填规范化的一句中文计划，例如「每隔60分钟检查实验进度」「每天 09:00 汇报异常」"
-                       "「每周一 08:30 复查结果」。也可填写「暂停定时任务」「恢复定时任务」「取消定时任务」"
-                       "「把定时任务改为每隔30分钟」。仅建议，等待用户在赋格中确认，禁止声称已经执行或自行安装计时器。"
-                       "普通提问或条件不全时正常回答。当前对话的计划（仅供参考）："
-                       + json.dumps(plans, ensure_ascii=False))
+            intent = "chat" if req.get("plainMessage") else schedules.chat_intent(self.text)
+            if intent == "proposal":
+                statuses.append("schedule")
+                output += ("\n赋格支持本对话内的定时任务。仅当最新消息明确要求创建或管理定时工作时，改用 status=schedule，"
+                           "summary 仅填规范化的一句中文计划，例如「每隔60分钟检查实验进度」「每天 09:00 汇报异常」"
+                           "「每周一 08:30 复查结果」「暂停定时任务」「恢复定时任务」「取消定时任务」"
+                           "「把定时任务改为每隔30分钟」。仅建议，等待用户在赋格中确认，禁止声称已经执行或自行安装计时器。"
+                           "普通提问、只说明结果交付条件或信息不全时正常回答。")
+            else:
+                output += "\n本轮按普通对话回复。历史建议不构成授权，不要推断用户要修改计划或承诺未来自动执行。"
+            if intent in ("inspect", "proposal"):
+                plans = [dict(name=p["name"], rule=p["rule"], state=p["state"])
+                         for p in schedules.chat_plans(ws, run)]
+                output += "\n当前对话的计划（仅供参考）：" + json.dumps(plans, ensure_ascii=False)
         prompt = (f"你是本地项目助手。{rule}\n{state.get('prior_context', '')}之前的对话（供参考）：\n{previous}\n"
                   f"用户最新消息：\n{state['messages'][-1]['text']}\n"
                   f"{output}")

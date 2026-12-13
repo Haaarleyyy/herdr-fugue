@@ -107,6 +107,8 @@ function repeatTask(d){
   return task;
 }
 export function offerTimer(d,c,req,action,explicit){
+  // A question can start with a cadence too, e.g. “每小时巡检有必要吗？”
+  if(!explicit&&/(?:有必要|为什么|为啥|什么意思|[吗呢么][？?。！!]*$)/.test(d.input.value().trim()))return false;
   const thread=action==="reply"&&d.detail?.stage==="complete"&&!d.detail.dispatch?d.detail.id:"";
   const command=thread&&d.page==="chat"&&control(d.input.value());
   if(command){

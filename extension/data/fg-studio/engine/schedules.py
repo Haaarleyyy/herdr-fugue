@@ -12,6 +12,36 @@ from aris_bridge import FileLock, read, write
 import timer_agent
 
 
+def chat_intent(text):
+    """Limit provider suggestions to scheduling cues in the current message."""
+    # Attachment names, pasted code and quoted examples aren't instructions.
+    text = text.partition("\n\n参考本机文件：")[0]
+    text = re.sub(r'```[\s\S]*?```|`[^`]*`|「[^」]*」|“[^”]*”|"[^"]*"|^>.*$', "", text, flags=re.M).strip()
+    topic = re.search(r"定时|计划任务|巡检|\b(?:re)?schedul(?:e|ed|ing)\b", text, re.I)
+    inspect = "inspect" if topic else "chat"
+    if re.search(r"为什么|为啥|怎么|如何|是否需要|有必要|什么意思|解释|哪些定时|"
+                 r"(?:别|不要|不用|无需|不需要).{0,8}(?:定时|巡检|提醒|每)|[吗么呢][？?。！!]*$|"
+                 r"^(?:why|what|how|do not|don['’]t)\b", text, re.I):
+        return inspect
+    if (re.search(r"(?:已有|已经有|已经设置|原来有).{0,12}(?:定时|巡检|每小时)", text)
+            and not re.search(r"改|删|暂停|取消|恢复|停止", text)):
+        return inspect
+    if topic and re.search(r"新建|添加|增加|创建|加个|加一|设置|设个|设一|开(?:启|个|一|定时)|安排|"
+                           r"取消|暂停|停止|停掉|恢复|关闭|删|修改|调整|改成|改为|换成|"
+                           r"定时(?:帮我|检查|查看|提醒)|\b(?:reschedule|cancel|pause|resume)\b|^(?:please )?schedule\b", text, re.I):
+        return "proposal"
+    # A completion condition alone (e.g. “全部实验结束再给我总结”) has
+    # neither a cadence nor a clock time. Never inherit one from a prior turn.
+    period = r"[\d零一二两三四五六七八九十半]{1,6}\s*个?\s*(?:小时|分钟|天|周)"
+    cadence = rf"每\s*(?:隔\s*)?(?:个?\s*(?:小时|分钟|工作日|周|月|日|天)|{period})|{period}.{{0,10}}(?:一次|一回|一遍)"
+    clock = rf"{period}(?:后|以后|之后)|(?:今天|明天|后天|早上|上午|中午|下午|晚上|凌晨).{{0,6}}(?:点|\d[:：]\d\d)"
+    if (re.search(cadence, text)
+            or (re.search(clock, text) and re.search(r"提醒|帮我|记得|检查|查看|汇报|通知|发给我", text))
+            or re.search(r"\b(?:every\s+(?:\d+\s+)?(?:minutes?|hours?|days?|weeks?)|hourly|daily|weekly)\b", text, re.I)):
+        return "proposal"
+    return inspect
+
+
 def next_time(rule, now, previous=None):
     """Use local civil time for calendar jobs and elapsed minutes for intervals."""
     if not isinstance(rule, dict):

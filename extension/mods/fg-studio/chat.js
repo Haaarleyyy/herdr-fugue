@@ -27,13 +27,14 @@ function message(d,m,i,render={t:theme(),titles:new Map(),plans:0}) {
       .child(div().text_size(14).line_height("22px").child(m.text)));
   if(!titles.has(m.route))titles.set(m.route,modelCaption(d.data,m.route,false));
   if(m.role==="plan")render.plans++;
-  const role=m.proposal?"定时任务建议":(ROLES[m.role]||"回复")+(m.role==="plan"?"  ·  第 "+render.plans+" 版":"");
+  const latestProposal=m.proposal&&i===d.detail.messages.length-1&&d.detail.stage==="complete";
+  const role=m.proposal?(latestProposal?"定时任务建议":"历史建议"):(ROLES[m.role]||"回复")+(m.role==="plan"?"  ·  第 "+render.plans+" 版":"");
   const tag=({approved:"已确认",automatic:"自动实施",feedback:"已修订",cancelled:"已取消"})[m.decision];
   return v_flex().flex_none().w_full().gap(8)
     .child(h_flex().h(25).flex_none().items_center().gap(7).child(provider(m.route.split(":")[0],17))
       .child(line(titles.get(m.route),13,t.foreground).font_semibold().tooltip(m.route)).child(line(role,12,t.dim))
       .when(!!tag,el=>el.child(line(tag,11,t.dim))).child(gap()).child(copy))
-    .child(m.proposal&&i===d.detail.messages.length-1&&d.detail.stage==="complete"
+    .child(latestProposal
       ?proposalCard(d,m):TextView.markdown("msg-"+d.detail.id+"-"+i,m.proposal||m.text).raw_html(false).selectable(true).w_full().text_size(14))
     .when(!!m.activity?.rows?.length,e=>e.child(inlineActivity(d,d.detail.id+"-"+i,m.activity)));
 }

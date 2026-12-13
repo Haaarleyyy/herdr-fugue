@@ -20,6 +20,23 @@ from test_flow import FAKE, P
 
 
 class CalendarTest(unittest.TestCase):
+    def test_schedule_intent_uses_only_explicit_current_instructions(self):
+        for text in ("实验结束之后记得整理一个实验记录md给我", "全部实验结束再给我总结就行",
+                     "把实验都跑完后再通知我", "明天下午三点实验就结束了", "解释「每小时检查进度」这句话",
+                     "看一下日志\n\n参考本机文件：\n/tmp/每小时巡检.md", "实验跑完之后提醒我",
+                     "修改完成后提醒我", "已经有每小时巡检了，全部结束再给我总结", "不用每小时检查了"):
+            with self.subTest(text=text):
+                self.assertNotEqual(schedules.chat_intent(text), "proposal")
+        for text in ("不是为啥要开定时任务啊", "当前有哪些定时任务", "每小时巡检有必要吗？",
+                     "请不要设置定时任务", "为什么又要修改巡检", "这次巡检的结果呢"):
+            with self.subTest(text=text):
+                self.assertEqual(schedules.chat_intent(text), "inspect")
+        for text in ("这次训练帮我一小时盯一回", "每隔一小时检查进度", "帮我明天下午三点提醒一下",
+                     "请暂停现有巡检", "把定时任务改成每天早上八点", "每天晚上汇报一次结果",
+                     "这次实验每隔一小时看一下是否完成，不要改代码", "Please check the logs every 2 hours"):
+            with self.subTest(text=text):
+                self.assertEqual(schedules.chat_intent(text), "proposal")
+
     def test_calendar(self):
         stamp = lambda v: int(datetime.strptime(v, "%Y-%m-%d %H:%M").timestamp())
         now = stamp("2026-12-11 08:00")  # Friday
@@ -186,6 +203,40 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(read(path)["messages"][-1]["proposal"],"每隔60分钟检查训练")
         self.assertFalse(self.file.exists())
         timer_agent.ensure.assert_not_called()
+
+    def test_proposal_history_does_not_rearm_scheduling(self):
+        run, path = self.transcript()
+        self.create(thread=run, name="original-hourly-plan", rule=dict(kind="interval", minutes=60))
+        original = self.file.read_bytes()
+        state = read(path)
+        state["messages"].extend([
+            dict(role="user", scheduledAt=self.now, text="每小时巡检进度"),
+            dict(role="ask", route="codex:default", text="已运行 3 小时"),
+            dict(role="user", text="结束后帮我记录"),
+            dict(role="ask", route="codex:default", text="请核对建议", proposal="把定时任务改成每小时巡检")])
+        write(path, state)
+        for text, plain, inspect in [
+            ("实验结束之后记得整理一个实验记录md给我", False, False),
+            ("全部实验结束再给我总结就行", False, False),
+            ("不是为啥要开定时任务啊", False, True),
+            ("每隔一个小时查看实验进度", True, False)]:
+            with self.subTest(text=text):
+                before = set(path.parent.glob("*/schema.json"))
+                (self.project/"scenario.json").write_text(json.dumps([["codex","default","ready","普通回复"]]))
+                self.ws.launch(dict(self.task, action="reply", id=run, token=self.ws.detail(run)["token"],
+                                    text=text, plainMessage=plain))
+                self.wait()
+                schema, = set(path.parent.glob("*/schema.json")) - before
+                self.assertEqual(read(schema)["properties"]["status"]["enum"], ["ready"])
+                prompt = schema.with_name("prompt.txt").read_text()
+                self.assertNotIn("status=schedule", prompt)
+                self.assertEqual("original-hourly-plan" in prompt, inspect)
+                self.assertIn("历史建议", prompt)
+                self.assertIn("历史定时执行", prompt)
+                answer = read(path)["messages"][-1]
+                self.assertEqual(answer["text"], "普通回复")
+                self.assertNotIn("proposal", answer)
+                self.assertEqual(self.file.read_bytes(), original)
 
     def test_proposal_choice_is_durable_and_scoped(self):
         run,path = self.transcript()

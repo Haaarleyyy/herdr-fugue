@@ -668,6 +668,7 @@ assert.equal(timer.timerForm.task.route,"claude:default");
 timerClick(timer,"timer-message");
 await pending;
 assert.equal(request.action,"reply");
+assert.equal(request.plainMessage,true);
 assert(request.text.startsWith("以后每天早上八点帮我执行这个任务"));
 console.log("Verified Chinese time previews, schedule actions, recurring dispatch, write consent and ordinary send.");
 
@@ -695,6 +696,12 @@ function chatButton(id){
   buttons.get("fg-"+id)({},cx);
 }
 const instruction="给我加一个定时任务 每隔一个小时查看一下我的实验进度";
+for(const text of ["实验结束之后记得整理一个实验记录md给我","全部实验结束再给我总结就行","不是为啥要开定时任务啊","每小时巡检有必要吗？"]){
+  thread.input.set_value(text);
+  assert.equal(ctx.offerTimer(thread,cx,{},"reply",false),false);
+  assert(!thread.timerForm);
+  assert.equal(thread.page,"chat");
+}
 thread.input.set_value(instruction);thread.input.enter();
 assert.equal(thread.page,"chat");
 assert.equal(changes.length,0);
@@ -737,6 +744,11 @@ assert.equal(thread.input.value(),instruction);
 thread.input.set_value("保存中的用户草稿");
 thread.detail.token="proposal-1";
 const suggestion={role:"ask",route:thread.route,proposal:"每隔60分钟检查实验日志"};
+thread.detail.messages=[suggestion,{role:"user",text:"结束后再总结"}];
+buttons.clear();renderedText.length=0;
+ctx.message(thread,suggestion,0);
+assert(renderedText.includes("历史建议"));
+assert(!buttons.has("fg-proposal-apply"));
 thread.detail.messages=[suggestion];
 function drawProposal(){
   buttons.clear();renderedText.length=0;
