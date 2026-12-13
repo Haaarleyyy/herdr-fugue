@@ -2076,8 +2076,8 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
         "pid": os.getpid(),
     }
     write(session / "config.json", conf)
-    worker_timeout = int(os.environ.get("FUGUE_ORCHESTRA_WORKER_TIMEOUT", "900"))
-    stall_timeout = int(os.environ.get("FUGUE_ORCHESTRA_STALL_TIMEOUT", "300"))
+    worker_timeout = int(os.environ.get("FUGUE_ORCHESTRA_WORKER_TIMEOUT", "14400"))
+    stall_timeout = int(os.environ.get("FUGUE_ORCHESTRA_STALL_TIMEOUT", "1800"))
     # Keep an interrupted writable turn's baseline until the scope check succeeds.
     # Never silently turn an unchecked write into the next attempt's baseline.
     def baseline_file(w):
@@ -2235,11 +2235,11 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                     if log_bytes > last_log_bytes.get(wid, 0):
                         last_log_bytes[wid] = log_bytes
                         last_activity_at[wid] = now_mono
-                    if now_mono - start_times[wid] > worker_timeout:
+                    if worker_timeout > 0 and now_mono - start_times[wid] > worker_timeout:
                         (session / f"{wid}.stop").touch()
                         w["error"] = f"工位运行超过 {worker_timeout} 秒超时，已中断，等待重试"
                         changed = True
-                    elif now_mono - last_activity_at[wid] > stall_timeout:
+                    elif stall_timeout > 0 and now_mono - last_activity_at[wid] > stall_timeout:
                         (session / f"{wid}.stop").touch()
                         w["error"] = f"工位连续 {stall_timeout} 秒无活动输出，已中断，等待重试"
                         changed = True
@@ -2392,11 +2392,11 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                         last_log_bytes[sid] = log_bytes
                         last_activity_at[sid] = now_mono
                     stop_id = f"{parent_w['id']}__{sid}"
-                    if now_mono - start_times[sid] > worker_timeout:
+                    if worker_timeout > 0 and now_mono - start_times[sid] > worker_timeout:
                         (session / f"{stop_id}.stop").touch()
                         sub["error"] = f"子代理运行超过 {worker_timeout} 秒超时，已中断"
                         changed = True
-                    elif now_mono - last_activity_at[sid] > stall_timeout:
+                    elif stall_timeout > 0 and now_mono - last_activity_at[sid] > stall_timeout:
                         (session / f"{stop_id}.stop").touch()
                         sub["error"] = f"子代理连续 {stall_timeout} 秒无活动输出，已中断"
                         changed = True
