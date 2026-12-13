@@ -46,6 +46,7 @@ function groups(tools) {
 }
 
 const isCommand=r=>r.shell||r.kind==="run"||r.kind==="remote";
+const batchKey=(key,index)=>index?key+"-batch-"+(index+1):key;
 const describe=r=>/^(GitHub · |Git · )/.test(r.label)||/\.[a-zA-Z0-9]{1,12}$/.test(r.label)
   ?(types[r.kind]||types.tool)[0]+" "+r.label:r.label;
 const note=text=>div().w_full().min_w(0).flex_none().text_size(14).line_height("22px").py(2).child(text);
@@ -70,14 +71,14 @@ function summary(tools,live) {
   const current=active[active.length-1]||tools[n-1];
   let text;
   if(active.length){
-    text="正在"+describe(current);
+    text=current.label==="外部工具"?"正在调用外部工具":"正在"+describe(current);
     if(active.length>1)text+="（"+active.length+" 项进行中）";
     if(done)text+=" · 已完成 "+done+" 项";
-  }else if(n===1)text=describe(current);
+  }else if(n===1)text=done&&current.label==="运行命令"?"已运行 1 条命令":describe(current);
   else if(tools.every(isCommand))text=(done===n?"已运行 ":"共 ")+n+" 条命令";
   else if(tools.every(r=>r.label===current.label&&r.kind===current.kind))text=describe(current)+" × "+n;
   else text=(done===n?"已完成 ":"共 ")+n+" 项操作 · "+describe(current);
-  return {text,problem,current};
+  return {text,problem,kind:!active.length&&n>1&&tools.every(isCommand)?"run":current.kind};
 }
 
 function disclosure(d,key,text,problem,kind,content) {
@@ -94,7 +95,7 @@ function disclosure(d,key,text,problem,kind,content) {
 }
 
 export function inlineActivity(d,key,a,live=false) {
-  const t=theme(),rows=a?.rows||[],parts=segments(rows);
+  const t=theme(),rows=a?.rows||[];
   const partial=a?.partial||a?.count>rows.length;
   const view=v_flex().w_full().min_w(0).flex_none().gap(6)
     .when(partial,e=>e.child(line("仅显示最近 "+rows.length+" 条记录",11.5,t.dim)));
@@ -103,17 +104,17 @@ export function inlineActivity(d,key,a,live=false) {
   // chronological order without adding another scroll area or a window.
   if(!live&&rows.length>1){
     const tools=rows.filter(r=>r.kind!=="progress");
-    const {text,problem,current}=tools.length?summary(tools,false):{text:"查看 "+rows.length+" 条进度说明"};
-    return view.child(disclosure(d,key,text,problem,current?.kind||"progress",()=>parts.flatMap(p=>
+    const {text,problem,kind}=tools.length?summary(tools,false):{text:"查看 "+rows.length+" 条进度说明"};
+    return view.child(disclosure(d,key,text,problem,kind||"progress",()=>segments(rows).flatMap(p=>
       p.tools?groups(p.tools).map(r=>detail(r,false,t)):[note(p.text)])));
   }
   let index=0;
-  return view.children(parts.map(p=>{
+  return view.children(segments(rows).map(p=>{
     if(!p.tools)return note(p.text);
-    const id=index++===0?key:key+"-batch-"+index;
-    const {text,problem,current}=summary(p.tools,live);
+    const id=batchKey(key,index++);
+    const {text,problem,kind}=summary(p.tools,live);
     const details=p.tools.length>1?()=>groups(p.tools).map(r=>detail(r,live,t)):null;
-    return disclosure(d,id,text,problem,current.kind,details);
+    return disclosure(d,id,text,problem,kind,details);
   }));
 }
 
@@ -124,7 +125,7 @@ export function toggleActivity(d) {
     const batches=segments(j.activity?.rows||[]).filter(p=>p.tools);
     const i=batches.findLastIndex(p=>p.tools.length>1);
     if(i<0)return;
-    const key=liveKey(j)+(i?"-batch-"+(i+1):"");
+    const key=batchKey(liveKey(j),i);
     d.traceOpen[key]=!d.traceOpen[key];
     return;
   }

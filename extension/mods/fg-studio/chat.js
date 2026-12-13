@@ -22,19 +22,20 @@ function modelCaption(data,route) {
   const name=caption(data,route).split("@")[0];
   return name+" · "+effortLabel(data,route);
 }
-function message(d,m,i) {
-  const t=theme(), user=m.role==="user";
+function message(d,m,i,render={t:theme(),titles:new Map(),plans:0}) {
+  const {t,titles}=render,user=m.role==="user";
   const copy=button("copy"+i,"","copy",c=>{c.write_to_clipboard(m.text);notify({title:"已复制",timeout:1300});},{tip:"复制消息",i:13,h:24});
   if(user)return h_flex().justify_end().w_full().items_center().gap(4).flex_none().child(copy)
     .child(v_flex().rounded(15).bg(t.chrome).max_w(Math.max(160,Math.min(590,d.w-125))).px(15).py(11)
       .when(!!m.scheduledAt,e=>e.child(line("定时执行 · "+stamp(m.scheduledAt),11.5,t.accent)))
       .child(div().text_size(14).line_height("22px").child(m.text)));
-  const n=d.detail.messages.slice(0,i+1).filter(x=>x.role==="plan").length;
-  const role=m.proposal?"定时任务建议":(ROLES[m.role]||"回复")+(m.role==="plan"?"  ·  第 "+n+" 版":"");
+  if(!titles.has(m.route))titles.set(m.route,modelCaption(d.data,m.route));
+  if(m.role==="plan")render.plans++;
+  const role=m.proposal?"定时任务建议":(ROLES[m.role]||"回复")+(m.role==="plan"?"  ·  第 "+render.plans+" 版":"");
   const tag=({approved:"已确认",automatic:"自动实施",feedback:"已修订",cancelled:"已取消"})[m.decision];
   return v_flex().flex_none().w_full().gap(8)
     .child(h_flex().h(25).flex_none().items_center().gap(7).child(provider(m.route.split(":")[0],17))
-      .child(line(modelCaption(d.data,m.route),13).font_semibold().tooltip(m.route)).child(line(role,12,t.dim))
+      .child(line(titles.get(m.route),13,t.foreground).font_semibold().tooltip(m.route)).child(line(role,12,t.dim))
       .when(!!tag,el=>el.child(line(tag,11,t.dim))).child(gap()).child(copy))
     .child(m.proposal&&i===d.detail.messages.length-1&&d.detail.stage==="complete"
       ?proposalCard(d,m):TextView.markdown("msg-"+d.detail.id+"-"+i,m.proposal||m.text).raw_html(false).selectable(true).w_full().text_size(14))
@@ -185,9 +186,12 @@ function home(d) {
 }
 function transcript(d) {
   const v=d.detail,j=d.job;
+  // Both measurement and visible layout render the entire conversation.
+  // Count revisions in one pass and look up each model only once per pass.
+  const render={t:theme(),titles:new Map(),plans:0};
   const current=j.run===v?.id&&!j.queued&&(j.busy||(j.error&&j.activity?.rows?.length));
   return threadView(d,"thread-"+(v?.id||"pending"),v_flex().gap(22).pt(14)
-    .children((v?.messages||[]).map((m,i)=>message(d,m,i)))
+    .children((v?.messages||[]).map((m,i)=>message(d,m,i,render)))
     .when(!v&&!!d.pendingText,el=>el.child(message(d,{role:"user",text:d.pendingText},0)))
     .when(!!current,el=>el.child(liveTurn(d)))
     .when(!!d.job.notice&&d.job.run===v?.id,el=>el.child(line(d.job.notice,12,theme().muted))),25);

@@ -440,6 +440,17 @@ release();
 await slow;
 assert.equal(reader.detail.id,"last");
 assert(!reader.measuring&&!reader.loading);
+const lastScroll=reader.scroll;
+for(const reading of [false,true]){
+  lastScroll.y=reading?100:lastScroll.height-lastScroll.viewport;
+  reader.threadEnd=lastScroll.height-lastScroll.viewport;
+  reader.job={busy:true,started:1,run:"last",route:baseModel};
+  ctx.chat(reader);
+  lastScroll.jumps.length=0;
+  reader.job={};
+  ctx.chat(reader);
+  assert.deepEqual(lastScroll.jumps,reading?[]:[1],"keep the summary visible only while following");
+}
 delete cx.sleep;
 console.log("Verified first-frame positioning, reflow, history, late events, rapid switching and reading position.");
 
@@ -768,6 +779,11 @@ assert(lines.includes("已运行 11 条命令")&&!lines.includes("开始核对�
 buttons.get("fg-steps-chat-example-1")({},cx);
 lines=readChat();
 assert.deepEqual(lines.filter(l=>/×|开始核对|文件末尾/.test(l)),["运行命令 × 8","查看文件末尾","开始核对结果","运行命令 × 2"]);
+thread.detail.messages=Array.from({length:100},(_,i)=>({...reply("记录 "+i,null),role:i%10===0?"plan":"ask"}));
+thread.detail.messages.push(reply("定时检查",{count:2,rows:[trace.rows[0],commands[0]]}));
+lines=readChat();
+assert(lines.includes("方案  ·  第 10 版"));
+assert(lines.includes("记录 0")&&lines.includes("记录 99")&&lines.includes("已运行 1 条命令"));
 console.log("Verified compact operations, command counts, active and failed steps, and ordered details.");
 thread.detail.dispatch={phase:"working",members:["A","B"].map(tag=>({
   route:thread.route,status:"running",task:"任务 "+tag,activity:stepsFor("活动 "+tag),messages:[]

@@ -55,6 +55,13 @@ export function showLatest(d) {
 }
 export function threadView(d,id,body,padding,width=790) {
   const run=d.detail?.id,folder=d.folder,handle=d.scroll;
+  // On completion both the progress text and the composer change height.
+  // Capture the old bottom before either size callback sees the new layout.
+  const live=d.job?.busy&&d.job.run===run;
+  if(!live&&d.liveThread===id&&handle?.offset&&handle.offset().y>=d.threadEnd-2){
+    handle.scroll_to_item(1);
+  }
+  d.liveThread=live?id:null;
   const layout=(_size,c)=>{
     if(handle!==d.scroll||d.page!=="chat"||run!==d.detail?.id||folder!==d.folder)return;
     const height=handle.viewport_size().height;
