@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { openOverlay,theme,run } from "herdr";
-import { AGENTS, EFFORT_LABELS, LEADS, agentPicker, MODES, ROLES, PHASE, PROVIDERS, line, glyph, provider, clickable, button, gap, box, scroll, stamp, family, caption, effortLabel, presetName } from "./ui.js";
+import { AGENTS, EFFORT_LABELS, LEADS, agentPicker, MODES, ROLES, PHASE, PROVIDERS, line, glyph, provider, clickable, button, gap, box, scroll, stamp, family, caption, effortLabel, selectedEffort, routeForModel, presetName } from "./ui.js";
 
 const levels = EFFORT_LABELS;
 const subhead = s => line(s,12,theme().dim).mt(13).mb(4).font_medium().flex_none();
@@ -75,7 +75,8 @@ function orchestraSlot(d, k) {
 function modelList(d) {
   const t=theme(),k=d.role,slot=k.startsWith("child")?Number(k.slice(5)):-1,orch=orchestraSlot(d,k);
   const route=orch?orch.get():slot>=0?d.dispatch[slot]:k==="solo"?d.route:d.routes[k],f=family(d.data,route);
-  const choices=f?.choices||[{effort:"",route:route.split("@")[0]}];
+  const choices=(f?.choices||[]).filter(o=>o.effort);
+  const current=selectedEffort(d.data,route),label=effortLabel(d.data,route);
   const set=value=>{if(orch)orch.set(value);else if(slot>=0)d.dispatch[slot]=value;else if(k==="solo") d.chooseRoute(value);else d.routes[k]=value;};
   const back=()=>{if(d.dispatch||orch)d.page="chat";d.role=null;d.publish();};
   const lead=!!d.dispatch&&slot<0;
@@ -94,11 +95,11 @@ function modelList(d) {
       },{on:d.filter===b,tip:PROVIDERS[b],off:lead&&d.data.health.some(s=>s.cmd===b&&!s.ok)}))))
     .child(subhead("模型"))
     .child(scroll("model-list-"+d.filter).gap(1).children(options.map((m,i)=>
-      choice("mdl"+i,f===m,()=>set(m.route)).child(line(m.title.split(" · ").pop(),13).flex_1()).child(checked(f===m)))))
+      choice("mdl"+i,f===m,()=>set(routeForModel(d.data,route,m))).child(line(m.title.split(" · ").pop(),13).flex_1()).child(checked(f===m)))))
     .child(div().h(1).bg(t.border).flex_none().mt(8))
-    .child(subhead("已选   "+caption(d.data,route)+"   ·   推理强度   "+effortLabel(d.data,route)))
-    .child(h_flex().gap(4).flex_wrap().flex_none().children(choices.map((o,i)=>
-      button("eff"+i,levels[o.effort]||o.effort,null,()=>set(o.route),{on:o.route===route,border:true,h:28}))));
+    .child(subhead("已选   "+caption(d.data,route)+(label?"   ·   思考强度   "+label:"")))
+    .when(choices.length>0,el=>el.child(h_flex().gap(4).flex_wrap().flex_none().children(choices.map(o=>
+      button("eff-"+o.effort,levels[o.effort]||o.effort,null,()=>set(o.route),{on:o.effort===current,border:true,h:28})))));
 }
 export function models(d) {
   if (!d.data?.models) return div();

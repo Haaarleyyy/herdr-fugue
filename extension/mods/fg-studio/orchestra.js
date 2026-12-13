@@ -52,7 +52,8 @@ export function cloneOrchestra(cfg) {
 
 function modelPill(d, id, prefix, route, roleKey, opts = {}) {
   const t = theme(), b = (route || "codex:default").split(":")[0];
-  const effTag = route?.includes("@") ? " · " + effortLabel(d.data, route) : "";
+  const level = effortLabel(d.data, route);
+  const effTag = level ? " · " + level : "";
   const label = (prefix ? prefix + " · " : "") + shortModel(d.data, route, opts.max || 16) + effTag;
   return button(
     id,

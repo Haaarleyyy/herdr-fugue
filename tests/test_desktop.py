@@ -318,6 +318,23 @@ activity(2,"DONE","mcp_agy-fast_fast_batch_search",{"queries":[{"pattern":"hidde
         self.assertFalse((self.p/".herdr-flow").exists())
         self.assertFalse(Path(self.data["jobPath"]).exists())
 
+    def test_effort_picker_exposes_only_explicit_levels(self):
+        self.env["CODEX_HOME"] = str(self.p.parent)
+        config=self.p.parent/"config.toml"
+        config.write_text('model="gpt-6.2-astra"\nmodel_reasoning_effort="xhigh"\nprofile="local"\n'
+                          '[profiles.local]\nmodel="gpt-6.2-sol"\nmodel_reasoning_effort="high"\n')
+        metadata=self.call("load","")
+        self.assertTrue(all(c["effort"] for m in metadata["models"] for c in m["choices"]))
+        self.assertTrue(any(m["route"]=="codex:default" and not m["choices"] for m in metadata["models"]))
+        self.assertEqual(metadata["codexEffort"], "high" if sys.version_info >= (3,11) else "")
+        self.assertEqual(metadata["codexModel"], "codex:gpt-6.2-sol" if sys.version_info >= (3,11) else "")
+        config.write_text('model="unknown"\nmodel_reasoning_effort="invalid"\n')
+        metadata=self.call("load","")
+        self.assertEqual(metadata["codexModel"], "")
+        self.assertEqual(metadata["codexEffort"], "")
+        config.write_text('bad = [')
+        self.assertEqual(self.call("load","")["codexEffort"], "")
+
     def test_saved_effort_after_codex_cache_change(self):
         self.env["CODEX_HOME"] = str(self.p.parent)
         cache = self.p.parent / "models_cache.json"
@@ -330,7 +347,7 @@ activity(2,"DONE","mcp_agy-fast_fast_batch_search",{"queries":[{"pattern":"hidde
             self.data = self.call("load", "")
             self.assertEqual(self.data["routes"]["plan"], base+"@max")
             item = next(m for m in self.data["models"] if m["route"] == base)
-            self.assertEqual([c["effort"] for c in item["choices"]], ["", *levels])
+            self.assertEqual([c["effort"] for c in item["choices"]], levels)
             self.assertIn("未列出 max", self.rejected(routes=routes))
             self.assertFalse(Path(self.data["jobPath"]).exists())
         self.steps(["codex", model, "ready"])

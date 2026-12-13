@@ -2,7 +2,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { theme, notify, writeTextFile } from "herdr";
-import { button, line, gap, scroll, leaf, MODES, PHASE, AGENTS, caption, effortLabel } from "./ui.js";
+import { button, line, gap, scroll, leaf, MODES, PHASE, AGENTS, modelCaption } from "./ui.js";
 
 const kinds={daily:"每天",weekdays:"工作日",weekly:"每周",interval:"按间隔",once:"仅一次"};
 const days="一二三四五六日";
@@ -256,7 +256,7 @@ export function timerReview(d){
   const submit=c=>save?saveForm(d,c):change(d,c,op,{thread:f.thread,id:f.edit});
   return panel().gap(6)
     .child(row().child(line((op==="edit"&&f.before?ruleLabel(f.before.rule)+" → ":"")+ruleLabel(formRule(d))+"  ·  当前对话",14,t.accent).font_semibold())
-      .child(gap()).child(line(caption(d.data,f.task.route).split("@")[0]+" · "+effortLabel(d.data,f.task.route),12,t.muted).flex_initial().tooltip(f.task.route)))
+      .child(gap()).child(line(modelCaption(d.data,f.task.route),12,t.muted).flex_initial().tooltip(f.task.route)))
     .when(!!f.before,e=>e.child(note("当前计划 · "+f.before.name)))
     .when(!!f.unmatched,e=>e.child(note("本对话没有旧计划。新建不会关闭外部巡检，请先核对，避免重复运行。","#B97717")))
     .child(line(f.task.text.replace(/\s+/g," "),13).tooltip(f.task.text))
@@ -320,7 +320,7 @@ export function proposalCard(d,m){
   return panel().gap(7)
     .child(row().child(line(title,14.5).font_semibold()).child(gap()).child(line("待确认",12,t.accent)))
     .when(!!item,x=>x.child(note("当前计划 · "+item.name)))
-    .when(!unmatched&&!!rule,x=>x.child(note((op==="edit"?ruleLabel(item.rule)+" → ":"")+ruleLabel(rule)+"  ·  "+MODES[task.mode]+"  ·  "+caption(d.data,task.route).split("@")[0]+" · "+effortLabel(d.data,task.route),t.accent)))
+    .when(!unmatched&&!!rule,x=>x.child(note((op==="edit"?ruleLabel(item.rule)+" → ":"")+ruleLabel(rule)+"  ·  "+MODES[task.mode]+"  ·  "+modelCaption(d.data,task.route),t.accent)))
     .child(note(unmatched?m.proposal:task.text,t.foreground))
     .child(note(createOnly?"新建不会关闭外部巡检，请先核对，避免重复运行。":unmatched?(items.length>1?"当前对话有多个计划，请从列表中选择。":"没有匹配的对话计划。外部任务不会自动取消，当前未作更改。"):
       op==="delete"?"保留已有聊天记录，仅停止未来的触发。":save?"确认后才会启用，结果回到本对话。不用重新发送消息。":"确认后才会生效。"))

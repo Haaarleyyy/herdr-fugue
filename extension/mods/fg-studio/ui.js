@@ -87,21 +87,38 @@ export const stamp = at => {
   const d=new Date(at*1000), pad=x=>("0"+x).slice(-2);
   return (new Date().toDateString()===d.toDateString()?"":(d.getMonth()+1)+"/"+d.getDate()+" ")+pad(d.getHours())+":"+pad(d.getMinutes());
 };
-export const EFFORT_LABELS = {"":"默认",none:"无",minimal:"极低",low:"低",medium:"中",high:"高",xhigh:"极高",max:"Max",ultra:"Ultra",persistent:"Persist"};
+export const EFFORT_LABELS = {none:"无",minimal:"极低",low:"低",medium:"中",high:"高",xhigh:"极高",max:"Max",ultra:"Ultra",persistent:"Persist"};
 export const presetName = (data,routes) => data?.presets?.find(p=>Object.keys(p.routes).every(k=>p.routes[k]===routes[k]))?.name.split(" ").slice(1).join(" ")||"自定义";
-// A saved Codex effort can disappear from the catalog. Keep the model's current
-// choices available, including its unsuffixed default, without adding the old effort.
+// A bare route identifies the family even when there are no adjustable levels.
 export function family(data,route) {
   const base=route?.startsWith("codex:")?route.split("@")[0]:route;
-  return data?.models?.find(m=>m.choices.some(c=>c.route===route||c.route===base));
+  return data?.models?.find(m=>m.route===base||m.choices.some(c=>c.route===route||c.route===base));
 }
-export function effortLabel(data,route) {
-  const choice=family(data,route)?.choices.find(c=>c.route===route);
-  const effort=choice?.effort??route?.split("@")[1]??"";
+export function selectedEffort(data,route,includeLocal=true) {
+  const f=family(data,route);
+  const explicit=f?.choices.find(c=>c.route===route)?.effort||route?.split("@")[1];
+  if(explicit)return explicit;
+  // Today's CLI settings cannot tell us how an old reply was generated.
+  const local=includeLocal&&route?.startsWith("codex:")&&data?.codexEffort;
+  return local&&(route==="codex:default"||f?.choices.some(c=>c.effort===local))?local:"";
+}
+export function routeForModel(data,route,model) {
+  const pinned=selectedEffort(data,route,false);
+  const match=pinned&&model.backend===family(data,route)?.backend&&model.choices.find(c=>c.effort===pinned);
+  return match?.route||model.route;
+}
+export function effortLabel(data,route,includeLocal=true) {
+  const effort=selectedEffort(data,route,includeLocal);
+  if(!effort)return "";
   const label=EFFORT_LABELS[effort]||effort;
-  return !choice&&effort?label+"（未列出）":label;
+  return route.includes("@")&&!family(data,route)?.choices.some(c=>c.route===route)?label+"（未列出）":label;
 }
 export const caption = (data,route) => family(data,route)?.title.split(" · ").pop() || route?.split(":").pop() || "请选择模型";
+export const currentModel = (data,route) => route==="codex:default"&&data?.codexModel?data.codexModel:route;
+export function modelCaption(data,route,includeLocal=true) {
+  const effective=includeLocal?currentModel(data,route):route;
+  return [caption(data,effective).split("@")[0],effortLabel(data,effective,includeLocal)].filter(Boolean).join(" · ");
+}
 
 export const LEADS=["codex","agy","claude","gemini"];
 export const AGENTS={codex:"Codex",claude:"Claude",gemini:"Gemini",agy:"AGY"};

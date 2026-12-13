@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import vm from "node:vm";
 
 const buttons = new Map();
+const menus = new Map();
 const sizes = new Map();
 const renderedText = [], tooltips = new Map();
 function element() {
@@ -15,6 +16,7 @@ function element() {
     if (key === "child") return value => {if (typeof value==="string") renderedText.push(value); return el;};
     if (key === "tooltip") return value => {tooltips.set(id,value); return el;};
     if (key === "on_click") return fn => {buttons.set(id, fn); return el;};
+    if (key === "on_open_change") return fn => {menus.set(id, fn); return el;};
     return () => el;
   }});
 }
@@ -23,7 +25,7 @@ const cx = {notify(){}, stop_propagation(){}, spawn(fn){pending = fn(cx);}};
 const ctx = vm.createContext({
   View:class {}, appHome:()=>"", theme:()=>({background:"#ffffff"}), div:element, svg:element,
   image:element, h_flex:element, v_flex:element, Input:{new:element}, Textarea:{new:element},
-  TextView:{markdown:(_key,text)=>element().child(text)},
+  TextView:{markdown:(_key,text)=>element().child(text)}, Popover:{new:id=>element().id(id)},
   writeTextFile:async (_, body)=>{request = JSON.parse(body);}
 });
 const modules = ["ui","orchestra","question","workspace","dispatch","pages","main","chat","schedules","activity"].map(name =>
@@ -43,7 +45,7 @@ function studio(installed) {
   });
   const d = Object.assign(new ctx.Studio(), {
     mode:"team", page:"chat", route:"codex:default", job:{}, agents:{}, files:[],
-    input:{value:()=>"Check project",set_value(){}}, w:720,
+    input:{value:()=>"Check project",set_value(){},focus(){}}, w:720, h:550,
     data:{models,health,presets:[],core:true}, bridge:async ()=>({run:"test"})
   });
   d.pickAgent("dispatch",cx);
@@ -161,9 +163,12 @@ effBand.data.orchestra={
 effBand.orchOpen={};
 effBand.pickAgent("orchestra",cx);
 click(effBand,"orch-lead");
+renderedText.length=0;
 draw(effBand);
-assert(buttons.has("fg-eff5")&&buttons.has("fg-eff6")&&buttons.has("fg-eff7"));
-click(effBand,"eff7");
+assert(!renderedText.includes("默认"));
+assert.deepEqual([...buttons.keys()].filter(id=>id.startsWith("fg-eff-")),
+  ["low","medium","high","xhigh","max","ultra","persistent"].map(level=>"fg-eff-"+level));
+click(effBand,"eff-persistent");
 click(effBand,"select");
 assert.equal(effBand.orchestra.lead,"codex:gpt-6.3-astra@persistent");
 console.log("Verified Orchestra configuration, mode switching, Codex efforts and per-question consent.");
@@ -180,23 +185,23 @@ team.go("models",cx);
 click(team,"role0");
 assert.equal(ctx.effortLabel(team.data,stale),"Max（未列出）");
 draw(team);
-assert(buttons.has("fg-eff1")&&!buttons.has("fg-eff2"));
-click(team,"eff0");
+assert.deepEqual([...buttons.keys()].filter(id=>id.startsWith("fg-eff-")),["fg-eff-low"]);
+click(team,"eff-low");
 click(team,"select");
 team.request("start",cx);
 await pending;
-assert.equal(request.routes.plan,baseModel);
+assert.equal(request.routes.plan,baseModel+"@low");
 assert.equal(request.routes.build,baseModel+"@low");
 
 const lead=studio(["codex"]);
-lead.data.models=[{...availableModel,choices:availableModel.choices.slice(0,1)}];
+lead.data.models=[{...availableModel,choices:[]}];
 lead.route=stale;
 lead.dispatch=[stale];
 for(const button of ["lead-model","child-model0"]){
   click(lead,button);
   draw(lead);
-  assert(!buttons.has("fg-eff1"));
-  click(lead,"eff0");
+  assert(![...buttons.keys()].some(id=>id.startsWith("fg-eff-")));
+  click(lead,"mdl0");
   click(lead,"select");
 }
 lead.request("start",cx);
@@ -207,43 +212,104 @@ assert.deepEqual(request.delegates,[baseModel]);
 effBand.data.models.push(availableModel);
 effBand.orchestra.workers[0].route=stale;
 click(effBand,"orch-w-0");
-click(effBand,"eff0");
+click(effBand,"eff-low");
 click(effBand,"select");
 effBand.request("start",cx);
 await pending;
-assert.equal(request.config.workers[0].route,baseModel);
+assert.equal(request.config.workers[0].route,baseModel+"@low");
 assert.equal(request.config.lead,"codex:gpt-6.3-astra@persistent");
 
 const solo=studio(["codex"]);
 solo.pickAgent("codex",cx);
+solo.data.models=[availableModel,...effBand.data.models.slice(0,1)];
 solo.chooseRoute("codex:removed-model@max");
 solo.go("models",cx);
 click(solo,"role0");
-click(solo,"eff0");
+draw(solo);
+assert(![...buttons.keys()].some(id=>id.startsWith("fg-eff-")));
+click(solo,"mdl0");
+click(solo,"eff-low");
+click(solo,"mdl1");
+assert.equal(solo.route,"codex:gpt-6.3-astra@low");
+click(solo,"mdl0");
 solo.request("start",cx);
 await pending;
-assert.equal(request.route,"codex:removed-model");
-console.log("Verified default effort reset across team, dispatch, Orchestra and solo requests.");
+assert.equal(request.route,baseModel+"@low");
+console.log("Verified concrete effort choices across team, dispatch, Orchestra and solo requests.");
 
 const composerDesk=studio(agents);
 composerDesk.pickAgent("codex",cx);
-composerDesk.data.models=[...effBand.data.models,
-  {backend:"agy",route:"agy:neon-high",title:"AGY · Neon",choices:[{route:"agy:neon-high",effort:"high"}]}];
-function checkPicker(name,effort){
-  renderedText.length=0;buttons.clear();tooltips.clear();
+composerDesk.data.models=[...effBand.data.models,availableModel,
+  {backend:"codex",route:"codex:default",title:"本机默认",choices:[]},
+  {backend:"claude",route:"claude:opus",title:"Claude · Opus",choices:[]},
+  {backend:"agy",route:"agy:neon-high",title:"AGY · Neon",choices:[{route:"agy:neon-high",effort:"high"},{route:"agy:neon-low",effort:"low"}]}];
+composerDesk.input=editable();
+composerDesk.input.set_value("检查进度");
+composerDesk.files=["/project/log"];
+function drawPicker(){
+  assert.equal(composerDesk.page,"chat");
+  renderedText.length=0;buttons.clear();menus.clear();tooltips.clear();
   ctx.composer(composerDesk);
-  assert(renderedText.join("").includes(name+"·"+effort),renderedText.join(" "));
-  assert(buttons.has("fg-pick-model"));
+}
+function checkPicker(name,effort){
+  drawPicker();
+  assert(renderedText.includes(name)&&renderedText.includes(effort),renderedText.join(" "));
+  assert(menus.has("fg-pick-model-menu"));
+}
+function togglePicker(key,show=true){
+  drawPicker();
+  menus.get("fg-pick-"+key+"-menu")(show,cx);
+  drawPicker();
+}
+function choose(key,id){
+  togglePicker(key);
+  assert(!renderedText.some(s=>s.includes("默认")));
+  buttons.get("fg-pick-"+key+"-"+id)({},cx);
+  assert.equal(composerDesk.picker,null);
+  assert.equal(composerDesk.page,"chat");
+  assert.equal(composerDesk.input.value(),"检查进度");
+  assert.deepEqual(composerDesk.files,["/project/log"]);
 }
 composerDesk.chooseRoute("codex:gpt-6.3-astra@xhigh");
 checkPicker("GPT-6.3 Astra","极高");
-assert(tooltips.get("fg-pick-model").includes("极高 (xhigh)"));
-buttons.get("fg-pick-model")({},cx);
-assert.equal(composerDesk.role,"solo");
-click(composerDesk,"eff7");
-composerDesk.mode="edit";composerDesk.detail={mode:"edit"};composerDesk.w=360;
+assert(tooltips.get("fg-pick-effort").includes("极高 (xhigh)"));
+togglePicker("model");togglePicker("model",false);
+assert.equal(composerDesk.route,"codex:gpt-6.3-astra@xhigh");
+choose("effort","persistent");
+composerDesk.mode="edit";composerDesk.detail={mode:"edit",stage:"complete"};composerDesk.w=360;
 checkPicker("GPT-6.3 Astra","Persist");
-for(const [route,name,effort] of [[baseModel,"GPT-6.2 Sol","默认"],[stale,"GPT-6.2 Sol","Max（未列出）"],
+composerDesk.data.codexEffort="xhigh";
+composerDesk.data.codexModel="codex:gpt-6.3-astra";
+composerDesk.chooseRoute("codex:default");
+checkPicker("GPT-6.3 Astra","极高");
+assert.equal(ctx.modelCaption(composerDesk.data,composerDesk.route),"GPT-6.3 Astra · 极高");
+assert.equal(ctx.modelCaption(composerDesk.data,composerDesk.route,false),"本机默认");
+assert.equal(composerDesk.route,"codex:default");
+choose("effort","low");
+assert.equal(composerDesk.route,"codex:gpt-6.3-astra@low");
+choose("model",baseModel);
+assert.equal(composerDesk.route,baseModel+"@low");
+choose("model","agy:neon-high");
+choose("effort","low");
+assert.equal(composerDesk.route,"agy:neon-low");
+choose("model","claude:opus");
+drawPicker();
+assert(!menus.has("fg-pick-effort-menu"));
+choose("model","codex:gpt-6.3-astra");
+assert.equal(composerDesk.mode,"edit");
+composerDesk.chooseRoute("codex:gpt-6.3-astra");
+checkPicker("GPT-6.3 Astra","极高");
+assert.equal(composerDesk.route,"codex:gpt-6.3-astra");
+renderedText.length=0;
+ctx.message(composerDesk,{role:"ask",route:composerDesk.route,text:"old"},0);
+assert(renderedText.includes("GPT-6.3 Astra")&&!renderedText.includes("GPT-6.3 Astra · 极高"));
+composerDesk.chooseRoute(baseModel);
+renderedText.length=0;
+ctx.composer(composerDesk);
+assert(renderedText.includes("GPT-6.2 Sol")&&renderedText.includes("强度")&&!renderedText.includes("默认"));
+assert.equal(ctx.effortLabel(composerDesk.data,"claude:default"),"");
+composerDesk.data.codexEffort="low";
+for(const [route,name,effort] of [[baseModel,"GPT-6.2 Sol","低"],[stale,"GPT-6.2 Sol","Max（未列出）"],
     ["agy:neon-high","Neon","高"],["codex:custom@high","custom","高（未列出）"]]){
   composerDesk.chooseRoute(route);
   checkPicker(name,effort);
@@ -254,6 +320,27 @@ composerDesk.detail={id:"old",mode:"ask",messages:[oldReply]};
 renderedText.length=0;
 ctx.message(composerDesk,oldReply,0);
 assert(renderedText.includes("GPT-6.3 Astra · 极高"));
+composerDesk.detail.stage="complete";
+choose("model",baseModel);
+choose("effort","low");
+drawPicker();
+buttons.get("fg-send")({},cx);
+await pending;
+assert.equal(request.action,"reply");
+assert.equal(request.route,baseModel+"@low");
+assert.equal(request.id,"old");
+assert(request.text.includes("检查进度")&&request.text.includes("/project/log"));
+const combo=studio(agents);
+combo.pickAgent("team",cx);
+combo.routes={plan:"agy:default"};
+combo.data.presets=[{id:"fast",name:"1 快速",routes:{plan:baseModel}}];
+ctx.composer(combo);
+menus.get("fg-pick-preset-menu")(true,cx);
+ctx.composer(combo);
+buttons.get("fg-pick-preset-fast")({},cx);
+assert.equal(combo.routes.plan,baseModel);
+assert.equal(combo.page,"chat");
+assert.equal(combo.picker,null);
 console.log("Verified composer model, effort switching, narrow replies, stale and provider-specific routes.");
 
 function editable(){

@@ -419,7 +419,21 @@ class FlowTest(unittest.TestCase):
                 saved = []
                 tui.interactive_symphony_selector(self.project, BASE, routes, dict, saved.append)
                 self.assertIn("未列出", frame.return_value.draw.call_args.args[0])
-                self.assertEqual(saved[0]["plan"], "codex:gpt-6.2-sol")
+                self.assertEqual(saved[0]["plan"], "codex:gpt-6.2-sol"+("@low" if levels else ""))
+
+    def test_tui_effort_cycle_skips_empty_route(self):
+        import tui
+        base="codex:gpt-6.2-sol"
+        cache={"models":[{"slug":"gpt-6.2-sol","supported_reasoning_levels":["low","high"]}]}
+        for initial,key,target in [("@high","RIGHT","@low"),("@low","LEFT","@high"),("","RIGHT","@low")]:
+            with (self.subTest(initial=initial,key=key), patch("catalog._read_json",return_value=cache),
+                  patch.object(tui,"configured_codex",return_value=("", "")),
+                  patch.object(tui,"_RawMode"), patch.object(tui,"_InPlaceFrame"),
+                  patch.object(tui,"_read_key_events",return_value=["TAB",key,"ENTER"]), patch("sys.stdout")):
+                saved=[]
+                routes=dict(PRESETS[0]["routes"],plan=base+initial)
+                tui.interactive_symphony_selector(self.project,BASE,routes,dict,saved.append)
+                self.assertEqual(saved[0]["plan"],base+target)
 
     def test_reasoning_effort_and_standalone_claude_route(self):
         self.cli("configure", stdin="2\ncodex:gpt-6.2-sol@high\n3\nclaude:opus\n\n")

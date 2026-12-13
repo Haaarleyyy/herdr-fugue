@@ -21,6 +21,22 @@ PROVIDER_META = {
 }
 
 
+def configured_codex() -> tuple[str, str]:
+    """Read the local model and effort for display without changing CLI overrides."""
+    try:
+        import tomllib
+        home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+        with (home / "config.toml").open("rb") as stream:
+            config = tomllib.load(stream)
+        profile = config.get("profiles", {}).get(config.get("profile"), {})
+        model = profile.get("model", config.get("model"))
+        effort = profile.get("model_reasoning_effort", config.get("model_reasoning_effort"))
+        return (model if isinstance(model, str) else "", effort if effort in VALID_EFFORTS else "")
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
+        # Python 3.10 has no built-in TOML reader. Leave unknown settings blank.
+        return "", ""
+
+
 @dataclass(frozen=True)
 class ModelEntry:
     route: str
@@ -48,6 +64,11 @@ class SymphonyFamily:
     slug_by_effort: dict[str, str] | None  # For AGY where effort is baked into slug; None uses `slug@effort`
     base_slug: str
     recommended_for: tuple[str, ...] = ()
+
+    @property
+    def selectable_efforts(self) -> tuple[str, ...]:
+        # Empty effort still represents existing routes with no CLI override.
+        return tuple(e for e in self.efforts if e)
 
     def route_for(self, effort: str | None = None) -> str:
         eff = self.default_effort if effort is None else effort

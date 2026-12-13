@@ -25,6 +25,7 @@ from catalog import (
     SymphonyFamily,
     active_preset_name,
     check_cli_health,
+    configured_codex,
     discover_models,
     format_route_display,
     parse_route,
@@ -499,7 +500,7 @@ class _RawMode:
 # ---------------------------------------------------------------------------
 
 EFFORT_BARS: dict[str, tuple[str, str]] = {
-    "": ("────", "默认"),
+    "": ("────", "—"),
     "none": ("────", "None"),
     "minimal": ("▁───", "Min"),
     "low": ("▂───", "Low"),
@@ -602,6 +603,7 @@ def interactive_symphony_selector(
     """
     routes = dict(current_routes)
     discovered = discover_models(root)
+    _, codex_effort = configured_codex()
     roles = ("plan", "build", "review", "solve", "fallback")
 
     # row_idx: 0 = Preset row, 1..5 = roles[0..4]
@@ -616,6 +618,8 @@ def interactive_symphony_selector(
         for idx, fam in enumerate(fams):
             matched_eff = fam.match_route(route)
             if matched_eff is not None:
+                if not matched_eff and fam.backend == "codex" and codex_effort in fam.selectable_efforts:
+                    matched_eff = codex_effort
                 return fams, idx, matched_eff
         return fams, 0, fams[0].default_effort
 
@@ -686,7 +690,7 @@ def interactive_symphony_selector(
                     if eff not in fam.efforts:
                         label = EFFORT_BARS[eff][1]
                         eff_chip = pad_cells(T.paint(f"  {label} 未列出", T.amber), 14)
-                    elif len(fam.efforts) > 1:
+                    elif fam.selectable_efforts:
                         eff_chip = render_effort_chip(eff, active=on_effort, color=pcol)
                     else:
                         fixed_txt = T.paint("◀ 固定强度 ▶", T.dim) if on_effort else T.paint("  固定强度  ", T.dim)
@@ -698,7 +702,7 @@ def interactive_symphony_selector(
                     if on_row:
                         active_detail = f"[{rtitle}] {fam.note}  ·  实际路由 {route}"
                         if eff not in fam.efforts:
-                            active_detail = f"{route} 的强度未列出，切至强度后按 ← 或 → 恢复默认"
+                            active_detail = f"{route} 的强度未列出，切至强度后按 ← 或 → 重新选择"
 
                 rows_ui.append("---")
                 rows_ui.append(T.paint("✦ ", T.indigo, T.bold) + clip_cells(notice or active_detail, w - 8))
@@ -758,18 +762,19 @@ def interactive_symphony_selector(
                             fams, f_idx, eff = resolve_state(role, routes[role])
                             if col_idx == 0:
                                 new_fam = fams[(f_idx + step) % len(fams)]
-                                kept_eff = eff if eff in new_fam.efforts else new_fam.default_effort
+                                kept_eff = eff if eff in new_fam.selectable_efforts else new_fam.default_effort
                                 routes = validate_fn({**routes, role: new_fam.route_for(kept_eff)})
                             else:
                                 fam = fams[f_idx]
-                                if eff not in fam.efforts:
-                                    routes = validate_fn({**routes, role: fam.route_for()})
-                                elif len(fam.efforts) > 1:
-                                    e_pos = fam.efforts.index(eff)
-                                    new_eff = fam.efforts[(e_pos + step) % len(fam.efforts)]
+                                levels = fam.selectable_efforts
+                                if levels:
+                                    e_pos = levels.index(eff) if eff in levels else (-1 if step > 0 else 0)
+                                    new_eff = levels[(e_pos + step) % len(levels)]
                                     routes = validate_fn({**routes, role: fam.route_for(new_eff)})
+                                elif eff:
+                                    routes = validate_fn({**routes, role: fam.route_for()})
                                 else:
-                                    notice = f"{fam.title} 仅有一个默认强度档位，按 Tab 可切回模型列"
+                                    notice = f"{fam.title} 不支持调整思考强度，按 Tab 可切回模型列"
                     elif ev in ("1", "2", "3", "4", "5"):
                         row_idx = int(ev)
                     elif ev == "0":

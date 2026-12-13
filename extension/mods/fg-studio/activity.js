@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
-import { ROLES, line, glyph, clickable, provider, caption, effortLabel } from "./ui.js";
+import { ROLES, line, glyph, clickable, provider, modelCaption } from "./ui.js";
 
 const types={
   progress:["进展","spark","#7341C9","#CCAAFF"],
@@ -144,7 +144,7 @@ export function liveTurn(d) {
   return v_flex().w_full().min_w(0).flex_none().gap(6)
     .when(!!route,e=>e.child(h_flex().h(25).flex_none().items_center().gap(7)
       .child(provider(route.split(":")[0],17))
-      .child(line(caption(d.data,route).split("@")[0]+" · "+effortLabel(d.data,route),13).font_semibold().tooltip(route))
+      .child(line(modelCaption(d.data,route,!!j.busy),13).font_semibold().tooltip(route))
       .child(line(ROLES[role]||"回复",12,theme().dim).flex_none())))
     .child(inlineActivity(d,liveKey(j),j.activity,!!j.busy));
 }

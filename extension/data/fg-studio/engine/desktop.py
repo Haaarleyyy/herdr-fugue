@@ -24,7 +24,7 @@ import orchestra
 import schedules
 from activity import Activity, display_messages, saved_activity
 from aris_bridge import FileLock, LockBusy, read, write
-from catalog import PRESETS, check_cli_health, discover_models, parse_route, symphony_families_for_role
+from catalog import PRESETS, check_cli_health, configured_codex, discover_models, parse_route, symphony_families_for_role
 from providers import invoke
 
 ID = re.compile(r"(?:[0-9]{8}-[0-9]{6}-[0-9a-f]{8}|chat-[0-9a-f]{32})")
@@ -323,20 +323,22 @@ class Workspace:
                 families = symphony_families_for_role("plan", routes["plan"], [])
                 notices.append("模型缓存异常，已显示内置选项。")
             models = [dict(title=("本机默认" if f.route_for()==f.backend+":default" else f.title), backend=f.backend, route=f.route_for(),
-                           choices=[dict(effort=e, route=f.route_for(e)) for e in f.efforts])
+                           choices=[dict(effort=e, route=f.route_for(e)) for e in f.selectable_efforts])
                       for f in families]
             health = check_cli_health()[:4]
             for item in health:
                 backend = item["cmd"]
                 route = backend + ":default"
                 if not any(m["route"] == route for m in models):
-                    models.append(dict(title="本机默认", backend=backend, route=route,
-                                       choices=[dict(effort="", route=route)]))
+                    models.append(dict(title="本机默认", backend=backend, route=route, choices=[]))
+            model, effort = configured_codex()
             result.update(
                 routes=routes,
                 gate=gate,
                 presets=PRESETS,
                 models=models,
+                codexModel=next((m["route"] for m in models if m["route"] == "codex:" + model and model != "default"), ""),
+                codexEffort=effort,
                 health=health,
                 core=bool(shutil.which("hc")),
                 orchestra=orchestra.project_config(self.data, health),
@@ -430,7 +432,7 @@ class Workspace:
                 for slug, effort in overrides:
                     levels = declared.get(slug)
                     if levels is not None and effort not in levels:
-                        raise ValueError(f"Codex 的 {slug} 当前未列出 {effort} 强度，请在模型配置中选择「默认」或其他可用档位。")
+                        raise ValueError(f"Codex 的 {slug} 当前未列出 {effort} 强度，请在模型配置中选择可用档位或重新选择模型。")
 
     def scheduled_chat(self, run, jobs):
         if not isinstance(run, str) or not run.startswith("chat-") or run in self.hidden():

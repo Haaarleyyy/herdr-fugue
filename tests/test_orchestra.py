@@ -529,7 +529,8 @@ class OrchestraTest(unittest.TestCase):
             rounds=self.ws.detail(job["run"])["orchestra"]["plan_rounds"]
             if rounds:
                 a,b=rounds[0]["critiques"]
-                if a["status"]=="running" and b["status"]=="done":
+                # A reviewer can start before its first tool event is flushed.
+                if a["status"]=="running" and b["status"]=="done" and a["activity"]["rows"]:
                     live=a["activity"]["rows"][0]
                     break
             time.sleep(.05)

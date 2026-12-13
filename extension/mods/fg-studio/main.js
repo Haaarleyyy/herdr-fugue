@@ -143,6 +143,7 @@ export default class Studio extends View {
     this.chooseRoute(this.agentRoute(backend));
   }
   pickAgent(b,c) {
+    this.picker=null;
     const current=this.route?.split(":")[0];
     if(current)this.agents[current]=this.route;
     if(b==="orchestra"){
@@ -238,7 +239,7 @@ export default class Studio extends View {
   }
   go(page,c) {
     if(page!=="timers"&&(this.page==="timers"||this.timerForm?.inline))this.timerForm=null;
-    this.page=page;this.role=null;this.cancelling=false;this.extras=false;
+    this.page=page;this.role=null;this.cancelling=false;this.extras=false;this.picker=null;
     if((page==="history"||page==="references")&&!this.pending) this.load(this.detail?.id||"",c);
     this.publish();c.notify();
   }

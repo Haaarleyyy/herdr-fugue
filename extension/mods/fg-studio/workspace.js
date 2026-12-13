@@ -106,7 +106,7 @@ export function restore(d, detail, target) {
     d.agents={};d.dispatch=null;d.dispatchRounds=1;d.childKey="";d.parallel=null;d.refs=[];d.stopping=false;
     d.input.set_value(draft?.text||"");d.files=draft?.files||[];
     d.mode=detail?.mode||(d.source?"ask":"team");
-    d.extras=false;d.cancelling=false;
+    d.extras=false;d.cancelling=false;d.picker=null;
     d.resetConfig();
     if(draft&&draft.token===detail?.token){
       d.dispatch=draft.dispatch||null;d.dispatchRounds=draft.dispatchRounds||1;d.parallel=draft.parallel;d.refs=draft.refs||[];d.agents=draft.agents||{};
