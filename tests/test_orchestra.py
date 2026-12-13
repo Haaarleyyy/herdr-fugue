@@ -561,6 +561,18 @@ class OrchestraTest(unittest.TestCase):
             (self.project / name).write_text("sample")
         with self.assertRaises(ValueError):
             orchestra.snapshot_files(self.project, limit=1)
+        ignored = self.project / ".venv"
+        ignored.mkdir()
+        (ignored / "skip.py").write_text("ignored")
+        other_dir = self.root / "outside_dir"
+        other_dir.mkdir()
+        (other_dir / "nested.txt").write_text("secret")
+        (self.project / "dir_link").symlink_to(other_dir)
+        snap = orchestra.snapshot_files(self.project)
+        self.assertIn("a", snap)
+        self.assertIn("dir_link", snap)
+        self.assertNotIn("dir_link/nested.txt", snap)
+        self.assertNotIn(".venv/skip.py", snap)
         other = self.root / "outside"
         other.write_text("external-content")
         (self.project / "link").symlink_to(other)

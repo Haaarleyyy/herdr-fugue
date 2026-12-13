@@ -409,27 +409,53 @@ def initial_state(task: str, cfg: dict, *, prior_context: str = "", parent: str 
     return state
 
 
-def snapshot_files(project: Path, limit: int = 20000) -> dict[str, tuple[int, int]]:
-    result = {}
+def _write_compact(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def snapshot_files(project: Path, limit: int = 250000) -> dict[str, tuple[int, int]]:
+    result: dict[str, tuple[int, int]] = {}
 
     def fail(exc):
         raise ValueError("无法完整检查项目文件，请检查访问权限后继续") from exc
 
-    for root, dirs, files in os.walk(project, followlinks=False, onerror=fail):
-        base = Path(root)
-        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
-        links = [d for d in dirs if (base / d).is_symlink()]
-        for fname in files + links:
-            p = base / fname
-            try:
-                st = p.lstat()
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                fail(exc)
-            if len(result) >= limit:
-                raise ValueError(f"项目超过 {limit} 个文件，无法完整检查改动范围。请缩小项目目录。")
-            result[p.relative_to(project).as_posix()] = (st.st_size, st.st_mtime_ns)
+    stack: list[tuple[str, str]] = [(str(project), "")]
+    while stack:
+        cur, rel_dir = stack.pop()
+        try:
+            with os.scandir(cur) as entries:
+                for entry in entries:
+                    name = entry.name
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        fail(exc)
+                    if is_dir:
+                        if name in IGNORE_DIRS:
+                            continue
+                        stack.append((entry.path, f"{rel_dir}/{name}" if rel_dir else name))
+                        continue
+                    if name in IGNORE_DIRS and entry.is_symlink():
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        fail(exc)
+                    if len(result) >= limit:
+                        raise ValueError(f"项目超过 {limit} 个文件，无法完整检查改动范围。请缩小项目目录。")
+                    result[f"{rel_dir}/{name}" if rel_dir else name] = (st.st_size, st.st_mtime_ns)
+        except OSError as exc:
+            fail(exc)
     return result
 
 
@@ -2130,7 +2156,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                         raise ValueError("工位写入路径包含符号链接，请使用真实项目路径")
                 before = snapshot_files(project)
                 w["baseline_id"] = uuid4().hex
-                write(baseline_file(w), before)
+                _write_compact(baseline_file(w), before)
                 save()
         trackers: dict[str, tuple[Activity, Path, float]] = {}
         futures = {}
@@ -2284,7 +2310,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                         raise ValueError("子代理写入路径包含符号链接，请使用真实项目路径")
                 before = snapshot_files(project)
                 sub["baseline_id"] = uuid4().hex
-                write(baseline_file(sub), before)
+                _write_compact(baseline_file(sub), before)
                 save()
         trackers: dict[str, tuple[Activity, Path, float]] = {}
         futures = {}
