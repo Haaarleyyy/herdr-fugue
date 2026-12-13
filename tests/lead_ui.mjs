@@ -222,7 +222,72 @@ assert(buttons.has("fg-ow-sub-0-1"));
 assert(buttons.has("fg-allow"));
 click(tierBand,"ow-sub-0-0");
 assert.equal(tierBand.orchOpen["tier-demo-w-backend-sub-core"],true);
-console.log("Verified Orchestra configuration, mode switching, Codex efforts, 3-tier hierarchy and per-question consent.");
+
+// Verify fast plan revision vs redebate toggle, approve-with-note, and live mid-execution steering bar.
+let confirmText="补充细节说明";
+tierBand.input={value:()=>confirmText,set_value(v){confirmText=v;}};
+tierBand.detail={
+  id:"confirm-demo",mode:"orchestra",stage:"confirm",token:"rev-c",
+  orchestra:{
+    config:tierBand.orchestra,plan_text:"当前方案",
+    plan_rounds:[{version:1,draft:{route,summary:"初稿"},critiques:[],debates:[],final:{route,summary:"当前方案"}}],
+    board:{outline:"",workers:tierBand.orchestra.workers}
+  }
+};
+tierBand.job={};
+buttons.clear();
+ctx.composer(tierBand);
+assert(buttons.has("fg-orch-redebate"));
+assert(buttons.has("fg-approve"),"approve-with-note must stay enabled for orchestra");
+request=null;
+buttons.get("fg-send")({},cx);
+await pending;
+assert.equal(request.action,"feedback");
+assert.equal(request.redebate,false);
+confirmText="方向大改，重新会审";
+buttons.clear();
+ctx.composer(tierBand);
+buttons.get("fg-orch-redebate")({},cx);
+assert.equal(tierBand.orchRedebate,true);
+request=null;
+buttons.get("fg-send")({},cx);
+await pending;
+assert.equal(request.action,"feedback");
+assert.equal(request.redebate,true);
+assert.equal(tierBand.orchRedebate,false);
+confirmText="直接按 Spark 集群路径开工";
+buttons.clear();
+ctx.composer(tierBand);
+request=null;
+buttons.get("fg-approve")({},cx);
+await pending;
+assert.equal(request.action,"approve");
+assert.equal(request.text,"直接按 Spark 集群路径开工");
+
+let steerText="注意不要动 legacy 目录";
+tierBand.orchSteerInput={value:()=>steerText,set_value(v){steerText=v;}};
+tierBand.orchSteerTarget="all";
+tierBand.detail={
+  id:"steer-demo",mode:"orchestra",stage:"execute",token:"rev-s",
+  orchestra:{
+    config:tierBand.orchestra,steering_notes:[],
+    board:{outline:"分工",workers:[{id:"backend",name:"后端实现",route,writable:true,status:"running"}]}
+  }
+};
+tierBand.job={busy:true,run:"steer-demo",key:"live-key",stage:"execute"};
+draw(tierBand);
+assert(buttons.has("fg-orch-steer-target-backend"));
+assert(buttons.has("fg-orch-steer-send"));
+buttons.get("fg-orch-steer-target-backend")({},cx);
+request=null;
+buttons.get("fg-orch-steer-send")({},cx);
+await pending;
+assert.equal(request.action,"orchestra_control");
+assert.equal(request.op,"steer");
+assert.equal(request.workerId,"backend");
+assert.equal(request.text,"注意不要动 legacy 目录");
+assert.equal(request.key,"live-key");
+console.log("Verified Orchestra configuration, mode switching, Codex efforts, 3-tier hierarchy, fast revision, live steering and per-question consent.");
 
 // The catalog can shrink after a project, template or draft has saved an override.
 const baseModel="codex:gpt-6.2-sol", stale=baseModel+"@max";

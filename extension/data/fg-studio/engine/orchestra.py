@@ -55,6 +55,7 @@ STAGE_LABELS = {
     "plan_draft": "方案起草",
     "plan_critique": "方案红队会审",
     "plan_converge": "方案收敛定稿",
+    "plan_revise": "快速修订方案",
     "confirm": "待确认方案",
     "lead_assign": "主控拆单分工",
     "dept_plan": "部门拆单分派",
@@ -387,6 +388,7 @@ def initial_state(task: str, cfg: dict, *, prior_context: str = "", parent: str 
         "fallback_active": False,
         "plan_text": "",
         "plan_rounds": [],
+        "steering_notes": [],
         "board": {
             "phase": "planning",
             "terminal": "",
@@ -997,13 +999,143 @@ def _sanitize_worker(w: dict) -> dict:
     return clean
 
 
-def detail_payload(state: dict, run_id: str, token: str, hidden: set[str]) -> dict:
+def _pending_steering(folder: Path | None) -> list[dict]:
+    if folder is None:
+        return []
+    inbox = folder / "steering.jsonl"
+    if not inbox.is_file():
+        return []
+    items: list[dict] = []
+    try:
+        with FileLock(folder / "steering.lock"):
+            if not inbox.is_file():
+                return []
+            for raw in inbox.read_text(encoding="utf-8", errors="replace").splitlines():
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    obj = json.loads(raw)
+                    if isinstance(obj, dict) and obj.get("id") and obj.get("text"):
+                        items.append(obj)
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    return items
+
+
+def _append_steering(folder: Path, text: str, target: str = "all") -> dict:
+    entry = {
+        "id": uuid4().hex[:12],
+        "at": int(time.time()),
+        "text": text,
+        "target": target or "all",
+    }
+    inbox = folder / "steering.jsonl"
+    with FileLock(folder / "steering.lock"):
+        with inbox.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return entry
+
+
+def _drain_steering(folder: Path, state: dict) -> list[dict]:
+    inbox = folder / "steering.jsonl"
+    if not inbox.is_file():
+        return []
+    raw_items: list[dict] = []
+    with FileLock(folder / "steering.lock"):
+        if not inbox.is_file():
+            return []
+        for raw in inbox.read_text(encoding="utf-8", errors="replace").splitlines():
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict) and obj.get("id") and obj.get("text"):
+                    raw_items.append(obj)
+            except ValueError:
+                continue
+        inbox.unlink(missing_ok=True)
+    if not raw_items:
+        return []
+    notes = state.setdefault("steering_notes", [])
+    seen = {n.get("id") for n in notes if isinstance(n, dict)}
+    applied: list[dict] = []
+    now = int(time.time())
+    workers = state.get("board", {}).get("workers") or []
+    for item in raw_items:
+        if item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        target = str(item.get("target") or "all").strip().lower() or "all"
+        text = str(item["text"]).strip()
+        if not text:
+            continue
+        target_label = "全体/主控"
+        target_worker = None
+        if target != "all":
+            target_worker = next((w for w in workers if w["id"] == target), None)
+            target_label = target_worker["name"] if target_worker else target
+        record = {
+            "id": item["id"],
+            "at": int(item.get("at") or now),
+            "applied_at": now,
+            "target": target,
+            "target_name": target_label,
+            "text": text,
+        }
+        notes.append(record)
+        applied.append(record)
+        note_line = f"【执行中用户实时引导（目标：{target_label}）】{text}"
+        state["user_notes"] = (state.get("user_notes", "") + "\n" + note_line).strip()
+        if target == "all":
+            for w in workers:
+                if w.get("status") != "done":
+                    w["guidance"] = (w.get("guidance", "") + "\n" + note_line).strip()
+                    for sub in w.get("sub_workers") or []:
+                        if sub.get("status") != "done":
+                            sub["guidance"] = (sub.get("guidance", "") + "\n" + note_line).strip()
+        elif target_worker is not None:
+            target_worker["guidance"] = (target_worker.get("guidance", "") + "\n" + note_line).strip()
+            target_worker["messages"].append({"role": "user", "text": f"【中途插话引导】{text}"})
+            for sub in target_worker.get("sub_workers") or []:
+                if sub.get("status") != "done":
+                    sub["guidance"] = (sub.get("guidance", "") + "\n" + note_line).strip()
+        _log_supervision(
+            state,
+            "user_steer",
+            "guided",
+            f"用户中途插话引导（{target_label}）：{text}",
+            worker_id="" if target == "all" else target,
+        )
+    return applied
+
+
+def detail_payload(state: dict, run_id: str, token: str, hidden: set[str], *, folder: Path | None = None) -> dict:
     workers = state["board"]["workers"]
     has_pending = any(
         w.get("pending_result") is not None
         or any(s.get("pending_result") is not None for s in (w.get("sub_workers") or []))
         for w in workers
     )
+    applied_notes = [{**n, "applied": True} for n in (state.get("steering_notes") or [])]
+    seen_ids = {n.get("id") for n in applied_notes}
+    queued_notes = []
+    for item in _pending_steering(folder):
+        if item["id"] in seen_ids:
+            continue
+        target = str(item.get("target") or "all").strip().lower() or "all"
+        tw = next((w for w in workers if w["id"] == target), None)
+        queued_notes.append({
+            "id": item["id"],
+            "at": int(item.get("at") or 0),
+            "target": target,
+            "target_name": "全体/主控" if target == "all" else (tw["name"] if tw else target),
+            "text": item["text"],
+            "applied": False,
+        })
     return {
         "id": run_id,
         "mode": "orchestra",
@@ -1016,6 +1148,7 @@ def detail_payload(state: dict, run_id: str, token: str, hidden: set[str]) -> di
             "config": state["config"],
             "plan_text": state.get("plan_text", ""),
             "plan_rounds": state.get("plan_rounds") or [],
+            "steering_notes": [*applied_notes, *queued_notes],
             "board": {
                 **state["board"],
                 "has_pending_results": has_pending,
@@ -1026,7 +1159,7 @@ def detail_payload(state: dict, run_id: str, token: str, hidden: set[str]) -> di
     }
 
 
-def apply_plan_decision(state: dict, decision: str, text: str = "") -> None:
+def apply_plan_decision(state: dict, decision: str, text: str = "", *, redebate: bool = False) -> None:
     rounds = state.get("plan_rounds") or []
     if (
         state["next"] != "confirm"
@@ -1038,6 +1171,13 @@ def apply_plan_decision(state: dict, decision: str, text: str = "") -> None:
     current = rounds[-1]
     if decision == "approved":
         current["decision"] = "approved"
+        if text.strip():
+            note = text.strip()
+            if len(note) > 4000:
+                raise ValueError("附注说明请控制在 4000 字以内")
+            current["approval_note"] = note
+            state["user_notes"] = (state.get("user_notes", "") + "\n用户确认实施附注：" + note).strip()
+            _log_supervision(state, "approve_note", "approved", f"用户附带说明确认实施：{note}")
         state["next"] = "lead_assign"
         state["board"]["phase"] = "assigning"
     elif decision == "cancelled":
@@ -1047,7 +1187,7 @@ def apply_plan_decision(state: dict, decision: str, text: str = "") -> None:
     elif decision == "feedback" and text.strip():
         current["decision"] = "feedback"
         current["feedback"] = text.strip()
-        state["next"] = "plan_draft"
+        state["next"] = "plan_draft" if redebate else "plan_revise"
         state["board"]["phase"] = "planning"
     else:
         raise ValueError("请明确选择确认、修改或取消")
@@ -1072,8 +1212,19 @@ def control(ws, req: dict) -> dict:
             raise ValueError("本轮任务已更新，请刷新后重试")
         if not active and req.get("token") != version(state):
             raise ValueError("任务状态已更新，请刷新后重试")
-        if op not in ("stop", "retry", "nudge"):
+        if op not in ("stop", "retry", "nudge", "steer"):
             raise ValueError("无效的工位操作")
+        if op == "steer":
+            if not active:
+                raise ValueError("任务当前未在运行，请直接在输入框发送意见或继续任务")
+            if not 1 <= len(text) <= 4000:
+                raise ValueError("请输入 1 至 4000 字的中途引导内容")
+            target = "all"
+            if wid and wid != "all":
+                _worker_by_id(state, wid)
+                target = wid
+            entry = _append_steering(file.parent, text, target=target)
+            return {"updated": True, "steering": entry}
         worker_row = _worker_by_id(state, wid)
         if op == "nudge" and not 1 <= len(text) <= 4000:
             raise ValueError("请输入 1 至 4000 字的纠偏指令")
@@ -1101,7 +1252,7 @@ def control(ws, req: dict) -> dict:
         if not state["board"].get("outline") or not worker_row.get("instruction"):
             raise ValueError("主控尚未完成有效分工")
         # Not active: modify state and relaunch from execute
-        if state["next"] in ("plan_draft", "plan_critique", "plan_converge", "confirm", "cancelled"):
+        if state["next"] in ("plan_draft", "plan_revise", "plan_critique", "plan_converge", "confirm", "cancelled"):
             raise ValueError("请先确认方案并进入主控执行阶段")
         affected = _dependents_of(state["board"]["workers"], {wid})
         for w in state["board"]["workers"]:
@@ -1185,6 +1336,8 @@ def drive(worker) -> None:
                 on_tick=worker.tick,
             )
             write(attempt / "receipt.json", {**res, "route": route})
+            if _drain_steering(folder, state):
+                save()
             return res, attempt
         finally:
             worker.finish_stage()
@@ -1268,7 +1421,7 @@ def drive(worker) -> None:
         if state["next"] == "confirm":
             if not worker.decision:
                 return
-            apply_plan_decision(state, worker.decision, worker.text)
+            apply_plan_decision(state, worker.decision, worker.text, redebate=bool(req.get("redebate")))
             worker.decision = None
             save()
             if state["next"] == "cancelled":
@@ -1307,8 +1460,54 @@ def drive(worker) -> None:
         # 4. Main durable state loop
         while state["next"] not in ("confirm", "input", "paused", "complete", "cancelled"):
             ensure_not_stopped()
+            if _drain_steering(folder, state):
+                save()
             stage = state["next"]
             cfg = state["config"]
+
+            if stage == "plan_revise":
+                state["board"]["phase"] = "planning"
+                rounds = state["plan_rounds"]
+                latest_fb = next((r["feedback"] for r in reversed(rounds) if r.get("feedback")), "")
+                prev_plan = state.get("plan_text", "")
+                prompt = (
+                    f"当前阶段：方案快速修订（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
+                    f"{ctx_line}{state.get('prior_context', '')}"
+                    f"原始任务：\n{state['task']}\n"
+                    f"当前已会审收敛的方案：\n{prev_plan}\n"
+                    f"用户最新修改意见或追问：\n{latest_fb}\n"
+                    + (f"用户补充引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + "请在不推翻既有共识的前提下：\n"
+                    "1. 先在开头简明直接回应用户的追问或修改要求；\n"
+                    "2. 基于当前方案做针对性修订，输出更新后的完整可执行方案（保留原本已达成共识且未被要求修改的部分，仅调整受影响的章节）。\n"
+                    "最终只输出 JSON，status 为 ready，summary 用中文 Markdown。"
+                )
+                res, attempt = call_single("plan_revise", cfg["plan_lead"], prompt, ["ready"], writable=False)
+                ver = len(rounds) + 1
+                note = _save_note(folder, attempt, f"快速修订方案 v{ver}", res["status"], res["summary"])
+                entry = {
+                    "route": cfg["plan_lead"],
+                    "summary": res["summary"],
+                    "note": note,
+                    "activity": saved_activity(attempt),
+                }
+                rounds.append(
+                    {
+                        "version": ver,
+                        "mode": "fast",
+                        "draft": entry,
+                        "critiques": [],
+                        "debates": [],
+                        "final": entry,
+                        "decision": None,
+                        "feedback": "",
+                    }
+                )
+                state["plan_text"] = res["summary"]
+                state["next"] = "confirm"
+                state["board"]["phase"] = "confirm"
+                save()
+                continue
 
             if stage == "plan_draft":
                 state["board"]["phase"] = "planning"
@@ -1367,6 +1566,9 @@ def drive(worker) -> None:
 
                 for d_idx in range(len(debates) + 1, target_debates + 1):
                     ensure_not_stopped()
+                    if _drain_steering(folder, state):
+                        save()
+                    live_notes = f"用户中途实时补充引导（必须优先吸收）：\n{state['user_notes']}\n" if state.get("user_notes") else ""
                     if d_idx > 1:
                         prev_debate = debates[-1]
                         prev_crit_txt = "\n\n".join(
@@ -1378,6 +1580,7 @@ def drive(worker) -> None:
                             f"当前阶段：方案多轮互辩 · 第 {d_idx}/{target_debates} 轮回应与修订（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
                             f"{ctx_line}{state.get('prior_context', '')}"
                             f"原始任务：\n{state['task']}\n"
+                            f"{live_notes}"
                             f"上一轮方案：\n{proposal_text}\n"
                             f"红队质疑与补充：\n{prev_crit_txt}\n"
                             "请逐条回应红队质疑（说明采纳了哪些、保留了哪些分歧及理由），给出更新后的修订方案供下一轮检验。\n"
@@ -1424,6 +1627,7 @@ def drive(worker) -> None:
                             f"当前阶段：方案红队审查（审查员 #{idx + 1} · 第 {rnum}/{target_debates} 轮讨论，严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
                             f"{ctx_line}{state.get('prior_context', '')}"
                             f"原始任务：\n{state['task']}\n"
+                            f"{live_notes}"
                             f"当前待审方案（来自 {cfg['plan_lead']}）：\n{prop}\n"
                             "请你站在独立技术审稿人与红队挑战者立场核查该方案与实际代码库：\n"
                             "1. 指出与项目现状矛盾或未经证实的假设；\n"
@@ -1508,7 +1712,8 @@ def drive(worker) -> None:
                     f"当前阶段：方案收敛定稿（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
                     f"{ctx_line}{state.get('prior_context', '')}"
                     f"原始任务：\n{state['task']}\n"
-                    f"多模型共 {len(debates) or 1} 轮讨论记录：\n{debate_history[-18000:]}\n"
+                    + (f"用户中途实时补充引导（必须吸收进最终方案）：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + f"多模型共 {len(debates) or 1} 轮讨论记录：\n{debate_history[-18000:]}\n"
                     f"后续已配置的子代理工位：\n{worker_specs}\n"
                     "请综合所有轮次的讨论结果，输出**完整、独立可执行**的最终方案供用户确认拍板，必须明确列出：\n"
                     "1. **多模型共识**：各方一致确认的结论与架构原则；\n"
@@ -1651,7 +1856,8 @@ def drive(worker) -> None:
                     f"当前阶段：主控汇总整合（只读，不修改业务代码）。工作目录：{project}\n"
                     f"{ctx_line}原始任务：\n{state['task']}\n"
                     f"已确认方案：\n{state['plan_text']}\n"
-                    f"各子代理完工汇报：\n{worker_reports}\n"
+                    + (f"用户补充与实时插话引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + f"各子代理完工汇报：\n{worker_reports}\n"
                     "请核对所有子代理交付物是否覆盖已确认方案，产出清晰的《交付物汇总》，包含：\n"
                     "1. 各工位完成情况与关键文件路径；\n"
                     "2. 已运行的测试/验证结果；\n"
@@ -1762,7 +1968,8 @@ def drive(worker) -> None:
                 prompt = (
                     f"当前阶段：主控定向返工派发（只读）。工作目录：{project}\n"
                     f"独立终审意见（状态 {last_audit['status']}）：\n{last_audit['summary']}\n"
-                    f"现有工位：\n{worker_list}\n"
+                    + (f"用户最新补充与实时引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + f"现有工位：\n{worker_list}\n"
                     "请只选择需要返工的工位写入 rework_targets，给出精确修复指令（不要无故重跑未受影响的工位；若上游返工，依赖它的下游会自动同步刷新）。\n"
                     "严格按 JSON Schema 输出，status 为 ready。"
                 )
@@ -2010,6 +2217,8 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                         (session / f"{wid}.stop").touch()
                         w["error"] = f"工位连续 {stall_timeout} 秒无活动输出，已中断，等待重试"
                         changed = True
+                if _drain_steering(folder, state):
+                    changed = True
                 if changed:
                     save()
                 if worker.stop.exists() and not futures:
@@ -2165,6 +2374,8 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                         (session / f"{stop_id}.stop").touch()
                         sub["error"] = f"子代理连续 {stall_timeout} 秒无活动输出，已中断"
                         changed = True
+                if _drain_steering(folder, state):
+                    changed = True
                 if changed:
                     save()
                 if worker.stop.exists() and not futures:
@@ -2172,6 +2383,8 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
 
     def drive_department(w: dict) -> str:
         """Return 'direct' (run w directly), 'ready' (w integrated into pending_result), or 'halt' (paused/input)."""
+        if _drain_steering(folder, state):
+            save()
         installed_backends = {k for k in ("codex", "agy", "claude", "gemini") if shutil.which(k)}
         if not w.get("delegation_mode"):
             if not w.get("can_delegate") or int(w.get("depth", 2)) >= MAX_DEPTH:
@@ -2185,6 +2398,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                 f"原始任务：\n{state['task']}\n"
                 f"已确认方案：\n{state['plan_text']}\n"
                 f"上级主控分配给本部门的任务：\n{w['instruction']}\n"
+                + (f"用户补充与实时插话引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
                 + (f"上游部门证据：\n{upstream}\n" if upstream else "")
                 + (f"最新纠偏/补充指令：\n{w['guidance']}\n" if w.get("guidance") else "")
                 + f"请决定本部门如何执行：\n"
@@ -2260,7 +2474,8 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                     f"当前阶段：第 2 层部门汇总交付（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
                     f"部门：{w['name']}（{w['id']}）\n"
                     f"上级分配任务：{w['instruction']}\n"
-                    f"下属第 {MAX_DEPTH} 层子代理全部完成，交付结果如下：\n{sub_reports}\n"
+                    + (f"用户补充与实时插话引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + f"下属第 {MAX_DEPTH} 层子代理全部完成，交付结果如下：\n{sub_reports}\n"
                     "请整合全部子代理产出，向上级主控提交本部门的完整交付报告（含改动文件清单、验证结果和剩余注意点）。\n"
                     "最终只输出 JSON，status 为 done，summary 用中文 Markdown。"
                 )
@@ -2351,6 +2566,8 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
         while True:
             if worker.stop.exists():
                 raise KeyboardInterrupt
+            if _drain_steering(folder, state):
+                save()
             if all(w["status"] == "done" for w in workers):
                 state["next"] = "lead_integrate"
                 return
@@ -2416,12 +2633,19 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                     return
 
                 state["board"]["phase"] = "supervising"
+                _drain_steering(folder, state)
                 save()
                 remaining = ", ".join(f"{x['id']}({x['status']})" for x in workers)
+                steer_block = (
+                    f"用户补充与实时中途插话引导（必须核验该工位是否已满足；若遗漏请立即给出 nudge 纠偏指令）：\n{state['user_notes']}\n"
+                    if state.get("user_notes")
+                    else ""
+                )
                 sup_prompt = (
                     f"当前阶段：主控监工裁决（只读）。工作目录：{project}\n"
                     f"被检查工位：{w['name']}（{w['id']} · {w['route']} · 已重试 {w['retries']}/{MAX_SUPERVISE_FIXES} 次）\n"
                     f"分配任务：{w['instruction']}\n"
+                    f"{steer_block}"
                     "本轮事件：工位提交结果，请核验交付物与验收标准。\n"
                     f"子代理输出：\n{(res.get('summary') or '（无摘要）')[:3500]}\n"
                     f"工作区真实变动：\n{w['diff_summary'] or '（无变动）'}\n"

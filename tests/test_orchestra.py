@@ -246,7 +246,20 @@ if mode.startswith("three_tier"):
         emit({"status": "ready", "summary": "three_tier default"})
     sys.exit(0)
 
-if "当前阶段：方案起草" in prompt or "当前阶段：方案多轮互辩" in prompt:
+if mode == "live_steer" and "当前工位：后端实现" in prompt:
+    import time
+    time.sleep(1.2)
+    bump("worker_backend")
+    Path("src").mkdir(exist_ok=True)
+    Path("src/api.py").write_text("STEERED = 1\n", encoding="utf-8")
+    emit({"status": "done", "summary": "后端完成 src/api.py", "question": "", "options": []})
+    sys.exit(0)
+
+if "当前阶段：方案快速修订" in prompt:
+    assert not writable
+    n = bump("plan_revise")
+    emit({"status": "ready", "summary": f"快速修订方案 v{n}"})
+elif "当前阶段：方案起草" in prompt or "当前阶段：方案多轮互辩" in prompt:
     assert not writable
     n = bump("plan_draft")
     emit({"status": "ready", "summary": f"方案提案 v{n}"})
@@ -978,6 +991,145 @@ class OrchestraTest(unittest.TestCase):
         self.assertEqual(counts["l3_grants"], 1)
         self.assertTrue((self.project / "src/api/a.py").is_file())
         self.assertTrue((self.project / "src/api/b.py").is_file())
+
+    def test_fast_plan_revise_optional_redebate_and_approve_note(self):
+        cfg = self._cfg(critics=["codex:gpt-6.2-astra", "gemini:default"], debate_rounds=2)
+        job = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": cfg,
+            "gate": True,
+            "text": "实现 API 并输出汇报",
+        })
+        run_id = job["run"]
+        snap1 = self._wait(run_id)
+        d1 = snap1["detail"]
+        self.assertEqual(d1["stage"], "confirm")
+        c1 = read(self.state_dir / "counters.json")
+        self.assertEqual(c1["plan_critique"], 4)  # 2 critics x 2 debate rounds
+        self.assertEqual(c1["plan_converge"], 1)
+
+        # 1. Default feedback -> single-turn fast revision (NO red-team critique or converge re-run!)
+        self._req({
+            "action": "feedback",
+            "mode": "orchestra",
+            "id": run_id,
+            "token": d1["token"],
+            "config": cfg,
+            "text": "请把接口版本号改成 v2",
+        })
+        d2 = self._wait(run_id)["detail"]
+        self.assertEqual(d2["stage"], "confirm")
+        self.assertEqual(len(d2["orchestra"]["plan_rounds"]), 2)
+        self.assertEqual(d2["orchestra"]["plan_rounds"][1].get("mode"), "fast")
+        self.assertEqual(d2["orchestra"]["plan_rounds"][1]["critiques"], [])
+        c2 = read(self.state_dir / "counters.json")
+        self.assertEqual(c2["plan_revise"], 1)
+        self.assertEqual(c2["plan_critique"], 4)
+        self.assertEqual(c2["plan_converge"], 1)
+
+        # 2. Explicit redebate=True -> full multi-round red-team debate again
+        self._req({
+            "action": "feedback",
+            "mode": "orchestra",
+            "id": run_id,
+            "token": d2["token"],
+            "config": cfg,
+            "redebate": True,
+            "text": "需要更换底层存储方案，请重新会审",
+        })
+        d3 = self._wait(run_id)["detail"]
+        self.assertEqual(d3["stage"], "confirm")
+        self.assertEqual(len(d3["orchestra"]["plan_rounds"]), 3)
+        c3 = read(self.state_dir / "counters.json")
+        self.assertEqual(c3["plan_critique"], 8)
+        self.assertEqual(c3["plan_converge"], 2)
+
+        # 3. Approve WITH inline note -> skips re-planning, injects note straight to execution & review
+        note_text = "最终务必在 Spark 集群验证，不要占用本地 GPU"
+        self._req({
+            "action": "approve",
+            "mode": "orchestra",
+            "id": run_id,
+            "token": d3["token"],
+            "config": cfg,
+            "text": note_text,
+        })
+        d4 = self._wait(run_id)["detail"]
+        self.assertEqual(d4["stage"], "complete")
+        self.assertEqual(len(d4["orchestra"]["plan_rounds"]), 3)
+        self.assertTrue(any(ev["event"] == "approve_note" for ev in d4["orchestra"]["board"]["supervision_log"]))
+        run_folder = self.ws.state_file(run_id).parent
+        assign_prompts = [f.read_text(encoding="utf-8") for f in run_folder.glob("*-lead_assign-*/prompt.txt")]
+        self.assertTrue(any(note_text in p for p in assign_prompts), "Approval note not forwarded to lead_assign")
+
+    def test_mid_execution_live_steering(self):
+        os.environ["ORCH_SCENARIO"] = "live_steer"
+        cfg = self._cfg(critics=["codex:gpt-6.2-astra"], debate_rounds=1)
+        cfg["plan_gate"] = False
+        job = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": cfg,
+            "gate": False,
+            "text": "验证执行中途实时插话引导",
+        })
+        run_id = job["run"]
+        # Wait until backend worker is actively running
+        deadline = time.time() + 15.0
+        active_key = ""
+        token = ""
+        while time.time() < deadline:
+            snap = self.ws.snapshot(run_id, False)
+            j = snap.get("job") or {}
+            d = snap.get("detail") or {}
+            workers = (d.get("orchestra") or {}).get("board", {}).get("workers") or []
+            if j.get("busy") and any(w["id"] == "backend" and w["status"] == "running" for w in workers):
+                active_key = j["key"]
+                token = d["token"]
+                break
+            time.sleep(0.08)
+        self.assertTrue(active_key, "Backend worker did not reach running state in time")
+
+        steer_text = "请在汇报和监工核验中特别标注 Spark 集群约束"
+        steer_res = self._req({
+            "action": "orchestra_control",
+            "op": "steer",
+            "workerId": "all",
+            "text": steer_text,
+            "key": active_key,
+            "id": run_id,
+            "token": token,
+        })
+        self.assertTrue(steer_res.get("updated"))
+
+        snap_done = self._wait(run_id)
+        self.assertIsNone(snap_done["job"].get("error"))
+        d_done = snap_done["detail"]
+        self.assertEqual(d_done["stage"], "complete")
+        notes = d_done["orchestra"]["steering_notes"]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["text"], steer_text)
+        self.assertTrue(notes[0]["applied"])
+        self.assertTrue(any(ev["event"] == "user_steer" for ev in d_done["orchestra"]["board"]["supervision_log"]))
+
+        run_folder = self.ws.state_file(run_id).parent
+        sup_prompts = [f.read_text(encoding="utf-8") for f in run_folder.glob("*-lead_supervise-*/prompt.txt")]
+        self.assertTrue(any(steer_text in p for p in sup_prompts), "Live steering note missing from lead_supervise")
+        worker_reqs = [read(f).get("prompt", "") for f in run_folder.glob("*/*/request.json")]
+        self.assertTrue(any("当前工位：汇报撰写" in p and steer_text in p for p in worker_reqs), "Live steering note missing from downstream report worker")
+
+        # Steering when idle must be rejected cleanly
+        with self.assertRaises(ValueError):
+            self._req({
+                "action": "orchestra_control",
+                "op": "steer",
+                "workerId": "all",
+                "text": "too late",
+                "key": active_key,
+                "id": run_id,
+                "token": d_done["token"],
+            })
 
 
 if __name__ == "__main__":

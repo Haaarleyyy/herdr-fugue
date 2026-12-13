@@ -26,11 +26,14 @@ export default class Studio extends View {
     this.dispatch=null;this.dispatchRounds=1;this.childKey="";this.unfolded={};this.childDrafts={};
     this.childInput=TextareaState.new({placeholder:"只追问这个子任务…",rows:2});
     this.childInput.on("change",(_e,c)=>{if(this.childKey)this.childDrafts[this.childKey]=this.childInput.value();c.notify();});
-    this.orchestra=null;this.orchOpen={};this.orchNudgeId="";
+    this.orchestra=null;this.orchOpen={};this.orchNudgeId="";this.orchRedebate=false;this.orchSteerTarget="all";
     this.orchWorkerName=InputState.new({placeholder:"自定义工位名"});
     this.orchWorkerName.on("change",(_e,c)=>c.notify());
     this.orchNudgeInput=TextareaState.new({placeholder:"输入对该工位的纠偏指令…",rows:2});
     this.orchNudgeInput.on("change",(_e,c)=>c.notify());
+    this.orchSteerInput=InputState.new({placeholder:"执行中中途插话引导（Enter 发送，不打断写文件）…"});
+    this.orchSteerInput.on("change",(_e,c)=>c.notify());
+    this.orchSteerInput.on("submit",(_e,c)=>{this.orchestraSteer(c);c.notify();});
     this.agents={};this.parallel=null;this.refs=[];
     this.blank="";this.drafts={}; this.files=[]; this.job={}; this.epoch=0;
     this.input=TextareaState.new({placeholder:"描述任务或提出问题…",rows:3});
@@ -379,6 +382,26 @@ export default class Studio extends View {
       finally{this.pending=false;ctx.notify();}
     });
   }
+  orchestraSteer(c) {
+    if(this.detail?.mode!=="orchestra"||!this.live()||this.pending||this.loading||this.stopping)return;
+    const text=(this.orchSteerInput?.value()||"").trim();
+    if(!text)return;
+    const id=this.detail.id,nonce=this.data.nonce;
+    const target=this.orchSteerTarget||"all";
+    const req={action:"orchestra_control",op:"steer",workerId:target,text,key:this.job.key,id,token:this.detail.token};
+    this.pending=true;this.error="";
+    c.spawn(async ctx=>{
+      try{
+        await writeTextFile(this.data.data+"/"+nonce+".json",JSON.stringify(req),null);
+        await this.bridge("request",nonce);
+        this.orchSteerInput.set_value("");
+        notify({title:"已发送中途引导",body:"将在当前交接节点与后续工位自动生效",timeout:1800});
+        this.pending=false;
+        this.load(id,ctx);
+      }catch(e){this.error=String(e.message||e);}
+      finally{this.pending=false;ctx.notify();}
+    });
+  }
   orchestraControl(op,workerId,c) {
     if(this.detail?.mode!=="orchestra"||this.pending||this.loading)return;
     const id=this.detail.id,nonce=this.data.nonce;
@@ -423,12 +446,14 @@ export default class Studio extends View {
     const sends=["start","follow","reply","feedback"].includes(action);
     if(sends&&!text&&intent!=="schedule")return;
     const detail=this.detail;
+    const approveNote=action==="approve"&&detail?.mode==="orchestra"&&Boolean(text||this.files.length);
     const req={action,key:this.job.key,mode:this.mode,route:this.route,routes:this.routes,gate:this.gate,global:!!this.global,
-      text:sends?text+(this.files.length?"\n\n参考本机文件：\n"+this.files.join("\n"):""):"",
+      text:(sends||approveNote)?text+(this.files.length?"\n\n参考本机文件：\n"+this.files.join("\n"):""):"",
       replaceRoutes:["resume","approve","feedback"].includes(action) && !!detail?.routes && Object.keys(this.routes).some(k=>this.routes[k]!==detail.routes[k])};
     if(this.mode==="orchestra"||detail?.mode==="orchestra"){
       req.config=this.orchestra?{...this.orchestra,plan_gate:this.gate}:undefined;
       req.replaceConfig=["resume","approve","feedback"].includes(action)&&!!detail?.orchestra&&JSON.stringify(req.config)!==JSON.stringify(detail.orchestra.config);
+      if(action==="feedback")req.redebate=!!this.orchRedebate;
     }
     if(action==="start"){
       req.draft=this.blank;
@@ -483,7 +508,8 @@ export default class Studio extends View {
           this.job=result;this.follow=true;this.stopping=false;this.checked=Date.now();
           this.data.jobs=[result,...(result.siblings||[]),...(this.data.jobs||[]).filter(j=>j.run!==result.run)];
           if(result.warning)notify({title:"部分任务未启动",body:result.warning,level:"error"});
-          if(sends){this.input.set_value("");this.files=[];this.pendingText=req.text;}
+          if(sends||approveNote){this.input.set_value("");this.files=[];this.pendingText=req.text;}
+          this.orchRedebate=false;
           this.dispatch=null;this.parallel=null;this.refs=[];
           this.publish();
           if(result.run&&this.data.jobPath)this.load(result.run,ctx,false,{sent:sends});

@@ -252,7 +252,7 @@ class Workspace:
             raise ValueError("记录格式异常")
         if mode == "orchestra":
             orchestra.validate_config(state["config"])
-            return orchestra.detail_payload(state, run, version(state), hidden)
+            return orchestra.detail_payload(state, run, version(state), hidden, folder=file.parent)
         if mode == "team":
             wf.validate(state["routes"])
         else:

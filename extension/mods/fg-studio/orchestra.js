@@ -187,11 +187,34 @@ export function orchestraRoster(d) {
 }
 
 function stageStepIndex(stage) {
-  if (["plan_draft", "plan_critique", "plan_converge"].includes(stage)) return 0;
+  if (["plan_draft", "plan_revise", "plan_critique", "plan_converge"].includes(stage)) return 0;
   if (stage === "confirm") return 1;
   if (["lead_assign", "dept_plan", "execute", "dept_integrate", "lead_supervise", "lead_integrate", "lead_rework", "input"].includes(stage)) return 2;
   if (["review", "fallback", "complete"].includes(stage)) return 3;
   return 2;
+}
+
+function steeringBar(d, workers, showExec) {
+  if (!d.orchSteerInput || d.job.queued) return div();
+  const t = theme(), text = (d.orchSteerInput.value() || "").trim();
+  const activeWorkers = showExec ? workers.filter(w => w.status !== "done") : [];
+  const selected = activeWorkers.some(w => w.id === d.orchSteerTarget) ? d.orchSteerTarget : "all";
+  if (selected !== d.orchSteerTarget) d.orchSteerTarget = selected;
+  const busy = d.pending || d.loading || d.stopping;
+
+  return v_flex().w_full().flex_none().gap(5).pb(4)
+    .when(activeWorkers.length > 0, e => e.child(h_flex().items_center().gap(4).flex_wrap()
+      .child(line("引导对象", 11, t.dim))
+      .child(button("orch-steer-target-all", "全体/主控", null, () => { d.orchSteerTarget = "all"; },
+        { h: 22, size: 11, on: selected === "all", border: selected !== "all" }))
+      .children(activeWorkers.map(w =>
+        button("orch-steer-target-" + w.id, w.name, null, () => { d.orchSteerTarget = w.id; },
+          { h: 22, size: 11, on: selected === w.id, border: selected !== w.id })))))
+    .child(h_flex().w_full().items_center().gap(6).rounded(12).border_1().border_color(t.input).bg(t.background).px(9).py(5)
+      .child(glyph("comment", 14, t.accent))
+      .child(div().flex_1().min_w(0).child(Input.new(d.orchSteerInput).w_full().text_size(13).text_color(t.foreground)))
+      .child(button("orch-steer-send", "插话引导", "send", c => d.orchestraSteer(c),
+        { h: 27, size: 12, strong: true, off: busy || !text, tip: "不中断当前写文件进程，立即注入到下个交接节点、监工核验和后续工位" })));
 }
 
 function subWorkerRow(d, w, sub, i, si, allSubs, live) {
@@ -318,10 +341,13 @@ export function orchestraBoard(d, composerFn, progressFn) {
   const logKey = v.id + "-suplog";
   const logOpen = !!d.orchOpen[logKey];
   const workers = b.workers || [];
+  const steeringNotes = o.steering_notes || [];
   const showExec = !!b.outline || !!b.supervision_log?.length || ["lead_assign", "dept_plan", "execute", "dept_integrate", "lead_supervise", "lead_integrate", "lead_rework", "review", "fallback", "complete"].includes(status);
 
   const foot = live
-    ? progressFn(d)
+    ? v_flex().w_full().flex_none().gap(4)
+        .child(progressFn(d))
+        .child(steeringBar(d, workers, showExec))
     : waiting
       ? questionPanel(d)
       : status === "confirm" || status === "complete"
@@ -352,11 +378,11 @@ export function orchestraBoard(d, composerFn, progressFn) {
       .when(rounds.length > 0, e => e.child(v_flex().w_full().flex_none().rounded(14).border_1().border_color(t.border).p(12).gap(10)
         .child(h_flex().items_center().gap(7).flex_wrap()
           .child(provider(cfg.plan_lead.split(":")[0], 16))
-          .child(line("方案会审 · 第 " + latestRound.version + " 版", 13.5).font_semibold())
+          .child(line((latestRound.mode === "fast" ? "方案快速修订" : "方案会审") + " · 第 " + latestRound.version + " 版", 13.5).font_semibold())
           .when(!!latestRound.decision, x => x.child(line(DECISION_TAG[latestRound.decision] || latestRound.decision, 11.5, t.accent)))
           .child(gap())
-          .child(button("orch-council-tog", councilOpen ? "收起讨论过程" : "查看多轮方案讨论（" + ((latestRound.debates?.length || 1) + " 轮 · " + (latestRound.critiques?.length || 0) + " 位红队") + "）", null,
-            () => { d.orchOpen[councilKey] = !councilOpen; }, { h: 25, size: 11.5, color: t.accent })))
+          .when((latestRound.debates?.length || 0) > 0 || (latestRound.critiques?.length || 0) > 0, x => x.child(button("orch-council-tog", councilOpen ? "收起讨论过程" : "查看多轮方案讨论（" + ((latestRound.debates?.length || 1) + " 轮 · " + (latestRound.critiques?.length || 0) + " 位红队") + "）", null,
+            () => { d.orchOpen[councilKey] = !councilOpen; }, { h: 25, size: 11.5, color: t.accent }))))
         .when(councilOpen, x => x.child(v_flex().gap(10).p(10).rounded(10).bg(t.chrome).flex_none()
           .when((latestRound.debates || []).length > 0, y => y.children(latestRound.debates.map((db, di) =>
             v_flex().gap(6).flex_none().when(di > 0, z => z.pt(8).border_t(1).border_color(t.border))
@@ -390,6 +416,17 @@ export function orchestraBoard(d, composerFn, progressFn) {
         .when(!!o.plan_text, x => x.child(md(v.id + "-plan-final", o.plan_text)))
         .when(!!latestRound.final?.activity?.rows?.length, x => x.child(inlineActivity(d, councilKey + "-final-" + latestRound.version, latestRound.final.activity)))
         .when(!o.plan_text && !!latestRound.draft?.summary, x => x.child(line("红队审查与方案收敛进行中…", 12.5, t.muted)))))
+      .when(steeringNotes.length > 0, e => e.child(v_flex().w_full().flex_none().rounded(12).border_1().border_color(t.border).bg(t.chrome).p(10).gap(6)
+        .child(h_flex().items_center().gap(6)
+          .child(glyph("comment", 14, t.accent))
+          .child(line("中途插话引导（" + steeringNotes.length + " 条）", 12.5, t.foreground).font_medium()))
+        .children(steeringNotes.map((sn, si) =>
+          v_flex().gap(2).py(3).when(si > 0, z => z.border_t(1).border_color(t.border)).flex_none()
+            .child(h_flex().items_center().gap(6).flex_wrap()
+              .when(!!sn.at, z => z.child(line(stamp(sn.at), 11, t.dim)))
+              .child(line("→ " + (sn.target_name || "全体/主控"), 11, t.accent).font_medium())
+              .child(line(sn.applied ? "已注入生效" : "待交接生效", 11, sn.applied ? "#259673" : "#D97731")))
+            .child(para(sn.text, t.foreground))))))
       .when(showExec, e => e.child(v_flex().w_full().flex_none().gap(10)
         .child(h_flex().items_center().gap(7).flex_wrap()
           .child(provider(cfg.lead.split(":")[0], 17))
