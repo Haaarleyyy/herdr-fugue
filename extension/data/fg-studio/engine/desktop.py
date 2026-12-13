@@ -18,6 +18,7 @@ import time
 from uuid import uuid4
 
 import workflow as wf
+import agy_acp
 import questions
 import dispatch
 import orchestra
@@ -30,6 +31,7 @@ from providers import invoke
 ID = re.compile(r"(?:[0-9]{8}-[0-9]{6}-[0-9a-f]{8}|chat-[0-9a-f]{32})")
 NONCE = re.compile(r"[0-9a-f]{32}")
 DECISIONS = {"approve": "approved", "cancel": "cancelled", "feedback": "feedback"}
+TOOL_WAIT = 300
 
 
 def version(state):
@@ -111,6 +113,7 @@ class Workspace:
                 lease = self.lease(job["key"]) if "jobs" in value and job.get("leased") else self.lock
                 try:
                     with FileLock(lease, blocking=False):
+                        job.pop("permission", None)
                         job.update(busy=False, queued=False, finished=int(time.time()),
                                    error="任务意外停止，已保留之前的进度。")
                         stale = True
@@ -119,7 +122,7 @@ class Workspace:
                 if lease != self.lock:
                     lease.unlink(missing_ok=True)
             elif "headless mode cannot prompt" in str(job.get("error", "")).lower():
-                job["error"] = "上次运行时，AGY 的后台工具请求未获授权。已更新工具权限配置，点击「继续任务」重试当前阶段。"
+                job["error"] = "AGY 未获准使用工具，后台无法询问权限。点击「继续任务」重试当前阶段。"
         if stale:
             self.save_jobs(jobs)
         return jobs
@@ -303,6 +306,8 @@ class Workspace:
         if run:
             try:
                 result["detail"] = self.detail(run, hidden)
+                if self.blocked_chat(job, result["detail"]):
+                    result["detail"]["blockedTool"] = True
                 result["detail"]["timers"] = schedules.chat_plans(self, run)
                 result["detail"]["timerChoice"] = schedules.proposal_choice(self, result["detail"])
             except (OSError, ValueError, AttributeError, KeyError, TypeError):
@@ -591,6 +596,43 @@ class Workspace:
                 return dict(jobs[0], siblings=jobs[1:], warning="部分 Agent 未启动："+str(exc))
         return dict(jobs[0], siblings=jobs[1:])
 
+    @staticmethod
+    def blocked_chat(job, detail):
+        return (not job.get("busy") and not job.get("schedule") and not detail.get("dispatch")
+                and detail["id"].startswith("chat-") and detail["id"] == job.get("run")
+                and detail["mode"] in ("ask", "edit") and detail["stage"] in ("plan", "build")
+                and detail["route"].startswith("agy:") and job.get("route") == detail["route"]
+                and str(job.get("error", "")).startswith("AGY 未获准使用工具"))
+
+    def tool_control(self, req):
+        with FileLock(self.scheduler):
+            jobs = self.jobs_locked()
+            job = next((j for j in jobs if j.get("run") == req["id"] and j.get("key") == req["key"]), None)
+            if not job or req["id"] in self.hidden():
+                raise ValueError("任务已更新，请重新载入")
+            if req["action"] == "end_blocked":
+                detail = self.detail(req["id"])
+                if not self.blocked_chat(job, detail) or detail["token"] != req.get("token"):
+                    raise ValueError("本轮已更新，请重新载入")
+                file = self.state_file(req["id"])
+                state = read(file)
+                state["next"] = "complete"
+                state["messages"][-1]["interrupted"] = "已结束本轮，未批准被拦截的操作。"
+                write(file, state)
+                job.pop("error", None)
+            else:
+                pending = job.get("permission")
+                decision = req.get("decision")
+                if (not job.get("busy") or not pending or pending.get("decision") or job.get("schedule")
+                        or pending["id"] != req.get("permissionId") or time.time() >= pending["expires"]
+                        or guarded(self.data, job["key"]+".stop").exists()):
+                    raise ValueError("权限请求已结束或已处理，请查看当前对话")
+                if decision not in ("allow", "reject") or (decision == "allow" and pending.get("reason")):
+                    raise ValueError("此操作无法授权")
+                pending["decision"] = decision
+            self.save_jobs(jobs)
+            return dict(handled=True)
+
     def request(self, nonce):
         if not NONCE.fullmatch(nonce):
             raise ValueError("请求无效")
@@ -600,6 +642,8 @@ class Workspace:
         finally:
             path.unlink(missing_ok=True)
         action = req["action"]
+        if action in ("tool_permission", "end_blocked"):
+            return self.tool_control(req)
         if action == "schedule":
             return schedules.change(self, req)
         if action == "save":
@@ -714,6 +758,32 @@ class Worker:
     def quota_fallback_notice(self, *args):
         self.update(notice="审核额度不足，已使用备用模型")
 
+    def tool_permission(self, preview, proc):
+        # Only the original, live ACP call consumes this choice. A resumed
+        # job, another pane or a later call cannot inherit the answer.
+        token = uuid4().hex
+        deadline = time.monotonic()+TOOL_WAIT
+        try:
+            self.update(permission=dict(preview, id=token, expires=time.time()+TOOL_WAIT),
+                        activity=self.tracker.snapshot())
+            while time.monotonic() < deadline:
+                if self.stop.exists():
+                    raise KeyboardInterrupt
+                if proc.poll() is not None:
+                    raise ValueError("AGY 在等待授权时断开了连接。")
+                jobs = read(self.ws.job, {}).get("jobs", [])
+                pending = next((j.get("permission") for j in jobs if j.get("key") == self.job["key"]), None)
+                if not pending or pending.get("id") != token:
+                    raise ValueError("权限请求已失效。")
+                if pending.get("decision"):
+                    return pending["decision"] == "allow" and time.time() < pending["expires"]
+                time.sleep(.15)
+            self.job["notice"] = "等待授权超时，本次操作已拒绝。"
+            return False
+        finally:
+            self.job.pop("permission", None)
+            self.update()
+
     def chat(self):
         req, ws = self.req, self.ws
         mode, route = req["mode"], req["route"]
@@ -754,12 +824,17 @@ class Worker:
             state["messages"].append(message)
         else:
             mode = state["mode"]
+        local_retry = req["action"] == "resume" and req.get("localRetry") and not self.job.get("schedule")
+        if local_retry:
+            mode = "ask"
         role = "plan" if mode == "ask" else "build"
         state.update(next=role, mode=mode, route=route)
         write(file, state)
         self.bind(run)
 
         def history_turn(message):
+            if message.get("interrupted"):
+                return "用户（历史请求已中止，不要重试或沿用授权）：" + message["text"]
             if message.get("proposal"):
                 return "助手（历史建议，不代表用户已确认）：" + message["proposal"]
             if message.get("scheduledAt"):
@@ -808,14 +883,29 @@ class Worker:
                 plans = [dict(name=p["name"], rule=p["rule"], state=p["state"])
                          for p in schedules.chat_plans(ws, run)]
                 output += "\n当前对话的计划（仅供参考）：" + json.dumps(plans, ensure_ascii=False)
+        if local_retry:
+            rule += ("本轮仅依据项目目录内可读取的文件和已有记录回答。不要执行命令或访问项目外路径。"
+                     "如信息不全，明确列出无法确认的部分。")
         prompt = (f"你是本地项目助手。{rule}\n{state.get('prior_context', '')}之前的对话（供参考）：\n{previous}\n"
                   f"用户最新消息：\n{state['messages'][-1]['text']}\n"
                   f"{output}")
         attempt = file.parent / uuid4().hex
         attempt.mkdir()
         self.start_stage(role, route, attempt=attempt)
-        result = invoke(route, role, ws.project, attempt, prompt, statuses, on_tick=self.tick)
-        response = dict(role=mode, route=route, text=result["summary"], activity=saved_activity(attempt))
+        interactive = (route.startswith("agy:") and req.get("interactiveTools") is True
+                       and not self.job.get("schedule") and not req.get("batch"))
+        try:
+            result = invoke(route, role, ws.project, attempt, prompt, statuses, on_tick=self.tick,
+                            on_permission=self.tool_permission if interactive else None,
+                            on_tool=self.tracker.acp_tool if interactive else None)
+        except agy_acp.DeniedWithoutReply as exc:
+            # Some AGY versions end_turn without a message after a rejection.
+            # Keep the user's message without inventing an assistant answer.
+            state["messages"][-1]["interrupted"] = str(exc)
+            state["next"] = "complete"
+            write(file, state)
+            return
+        response = dict(role=mode, route=route, text=result["summary"], activity=self.tracker.snapshot(finished=True))
         if result["status"] == "schedule":
             response.update(proposal=result["summary"], text="请核对定时任务建议，确认后才会生效。\n\n" + result["summary"])
         state["messages"].append(response)

@@ -443,6 +443,54 @@ function scrollHandle(){
     scroll_to_item(i){this.jumps.push(i);this.requested=true;}
   };
 }
+{
+  const d=new ctx.Studio();
+  d.init({},cx);
+  d.scroll=scrollHandle();
+  d.route="agy:gemini-4-neon-high";d.mode="edit";
+  d.data={data:"/fake",nonce:"submit",items:[],models:[]};
+  d.detail={id:"example",route:d.route,stage:"build",mode:"edit",blockedTool:true,
+    messages:[{role:"user",text:"请检查一下进度"}]};
+  d.job={run:"example",key:"first",busy:false,error:"AGY 未获准使用工具",activity:{rows:[{kind:"read",label:"REVIEW.md",phase:"error"}]}};
+  d.bridge=async ()=>({run:"example",key:"job2",busy:true,route:d.route});
+  const render=()=>{buttons.clear();renderedText.length=0;ctx.chat(d);};
+  render();
+  assert(renderedText.includes("读取 REVIEW.md 未获授权"));
+  assert(buttons.has("fg-end-blocked")&&buttons.has("fg-resume"));
+  buttons.get("fg-local-retry")({},cx);
+  await pending;
+  assert(request.interactiveTools&&request.localRetry);
+  assert.equal(request.action,"resume");
+  assert.equal(request.text,"");
+  d.job.permission={id:"a",title:"读取文件",detail:"/example/REVIEW.md",expires:Date.now()/1000+300};
+  render();
+  assert(renderedText.includes("/example/REVIEW.md"));
+  assert(buttons.has("fg-deny-a")&&buttons.has("fg-stop"));
+  const old=buttons.get("fg-allow-a");
+  d.job.permission={...d.job.permission,id:"b"};
+  request=null;
+  old({},cx);
+  assert.equal(request,null);
+  render();
+  buttons.get("fg-allow-b")({},cx);
+  await pending;
+  assert.equal(request.action,"tool_permission");
+  assert.equal(request.permissionId,"b");
+  assert.equal(request.decision,"allow");
+  assert.equal(request.key,"job2");
+  assert.equal(request.id,"example");
+  assert.equal(request.text,"");
+  render();
+  assert(!buttons.has("fg-allow-b"));
+  d.job.permission={id:"c",title:"执行命令",reason:"只读问答不批准此类操作",expires:Date.now()/1000+300};
+  render();
+  assert(!buttons.has("fg-allow-c"));
+  buttons.get("fg-deny-c")({},cx);
+  await pending;
+  assert.equal(request.decision,"reject");
+  assert.equal(request.permissionId,"c");
+}
+console.log("Verified AGY permission prompts, stale actions, read-only refusal and legacy recovery.");
 reader.scroll=scrollHandle();
 reader.measureScroll=scrollHandle();
 reader.bridge=async (_op,id)=>({folder:"/demo",items:[],job:{},models:[],

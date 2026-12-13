@@ -196,6 +196,17 @@ class Activity:
         self.seconds = None
         self.partial = False
 
+    def acp_tool(self, update):
+        # An ACP update may only contain the ID and the new status.
+        key = update.get("toolCallId")
+        if not isinstance(key, str):
+            return
+        phase = {"completed": "done", "failed": "error", "cancelled": "error"}.get(update.get("status"), "active")
+        if key in self.rows:
+            self.rows[key]["phase"] = phase
+        else:
+            self._record(key, _tool(update.get("name"), _obj(update.get("rawInput") or update.get("args"))), phase, None)
+
     def _stream_tool(self, event):
         # Gemini emits tool events directly. Claude nests them in message
         # blocks. Only correlate tool IDs, never copy free text or results.

@@ -297,7 +297,7 @@ export default class Studio extends View {
         if(!this.busy())this.pendingText=null;
         if(full&&!changed&&!this.dispatch)this.resetConfig();
         if(!this.busy())this.follow=false;
-        this.error=info.warning||((info.detail&&this.job.run===info.detail.id)||(!info.detail&&!this.job.run)?this.job.error||"":"");
+        this.error=info.warning||(!info.detail?.blockedTool&&((info.detail&&this.job.run===info.detail.id)||(!info.detail&&!this.job.run))?this.job.error||"":"");
         this.publish();
         if(target?.fresh&&!this.detail&&this.page==="chat")this.input.focus();
         // Explicit navigation includes clicking the already selected chat.
@@ -338,11 +338,13 @@ export default class Studio extends View {
         // asking for input must never take over a draft or a different chat.
         const run=this.follow?old.run:this.detail?.id;
         const job=run?rows.find(j=>j.run===run)||{}:{};
-        const signature=jobs=>jobs.map(j=>j.key+(j.queued?"/q":"")).join(".");
+        const signature=jobs=>jobs.map(j=>j.key+(j.queued?"/q":"")+(j.permission?.id||"")).join(".");
         for(const before of active){
           if(before.run===run&&this.tab===focused()?.tab)continue;
           const end=rows.find(j=>j.key===before.key);
-          if(end&&!end.busy){
+          if(end?.permission&&end.permission.id!==before.permission?.id){
+            notify({title:leaf(this.folder),body:"AGY 正在等待你确认工具权限"});
+          }else if(end&&!end.busy){
             const title=this.data.items.find(i=>i.id===before.run)?.title||leaf(this.folder);
             notify({title,body:end.waiting?"任务需要你回答":end.needsAttention?"定时任务等待确认":end.error?"任务已暂停":"对话有新进展"});
           }
@@ -415,7 +417,7 @@ export default class Studio extends View {
     });
   }
   request(action,c,intent="send") {
-    if(this.pending||this.loading||!this.data||(!["save","stop"].includes(action)&&this.busy()))return;
+    if(this.pending||this.loading||!this.data||(!["save","stop","tool_permission"].includes(action)&&this.busy()))return;
     if(action==="start"&&this.parallel&&this.parallel.length<2)return;
     const text=this.input.value().trim();
     const sends=["start","follow","reply","feedback"].includes(action);
@@ -444,6 +446,14 @@ export default class Studio extends View {
     if(["start","follow"].includes(action)&&(this.mode==="team"||this.mode==="orchestra"))req.refs=[...(this.refs||[])];
     if(intent==="plain")req.plainMessage=true;
     else if(["start","follow","reply"].includes(action)&&offerTimer(this,c,req,action,intent==="schedule"))return;
+    if(action==="tool_permission"){
+      const p=this.job.permission;
+      if(!this.live()||this.stopping||!p||p.id!==intent.id||p.decision||this.job.run!==detail?.id)return;
+      req.permissionId=p.id;req.decision=intent.decision;
+    }else if(["ask","edit"].includes(detail?.mode)||["ask","edit"].includes(req.mode)){
+      if(req.route?.startsWith("agy:")&&!req.delegates&&!req.parallel)req.interactiveTools=true;
+      if(action==="resume"&&intent==="localRetry")req.localRetry=true;
+    }
     if(["answer","allow_once","decline","end_input"].includes(action)){
       if(!detail?.question)return;
       req.questionId=detail.question.id;
@@ -465,6 +475,10 @@ export default class Studio extends View {
           this.go("chat",ctx);notify({title:"已保存项目默认配置",level:"success"});
         } else if(action==="stop") {
           this.stopping=!!result.stopping;
+        } else if(action==="tool_permission"){
+          if(this.job.permission?.id===req.permissionId)this.job.permission.decision=req.decision;
+        } else if(action==="end_blocked"){
+          this.load(detail.id,ctx);
         } else {
           this.job=result;this.follow=true;this.stopping=false;this.checked=Date.now();
           this.data.jobs=[result,...(result.siblings||[]),...(this.data.jobs||[]).filter(j=>j.run!==result.run)];

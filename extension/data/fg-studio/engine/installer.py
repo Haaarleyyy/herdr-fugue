@@ -28,7 +28,7 @@ def validate_source(tree):
     check("mods/fg-studio/schedules.js" in result, "缺少定时任务组件")
     check("mods/fg-new-menu/update.js" in result, "缺少版本更新组件")
     for filename in ("installer.py","updater.py","schedules.py","timer_agent.py","flow","workflow.py","desktop.py","dispatch.py","orchestra.py","providers.py","models.json",
-                     "aris_bridge.py","tui.py","questions.py","activity.py","catalog.py"):
+                     "aris_bridge.py","tui.py","questions.py","activity.py","catalog.py","agy_acp.py"):
         check(base+filename in result, "源码缺失 "+filename)
     check(result.get(base+"vendor/superaris-0.1.0-py3-none-any.whl")=="89df05ee5ac12d5d097318087f1d533d75ccab99704a62391b30d499f654c7b4",
           "SuperARIS 依赖缺失或不完整，请重新下载源码。")

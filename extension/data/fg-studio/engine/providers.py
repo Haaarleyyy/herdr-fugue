@@ -10,6 +10,7 @@ import time
 from typing import Callable
 
 from catalog import parse_route
+import agy_acp
 import questions
 
 
@@ -360,6 +361,8 @@ def invoke(
     writable_override: bool | None = None,
     executable: str | None = None,
     on_tick: Callable[[float, tuple[str, str], list[tuple[str, str]]], None] | None = None,
+    on_permission=None,
+    on_tool=None,
 ) -> dict:
     backend, model, effort = parse_route(route)
     model_args = [] if model == "default" else ["--model", model]
@@ -393,6 +396,12 @@ def invoke(
                 schema["required"].append(key)
         if backend == "gemini":
             prompt += "\n请严格按以下 JSON Schema 返回单个对象，不要额外文本。\n" + json.dumps(schema, ensure_ascii=False)
+    interactive = backend == "agy" and on_permission is not None
+    if interactive:
+        # ACP has no --json-schema. Preserve the desktop's structured contract
+        # and validate the reply using the same checks as a print-mode turn.
+        prompt += ("\n工具请求由工作台逐项确认。若被拒绝，不得绕开限制，依据已有资料回答并说明局限。"
+                   "\n仅返回一个符合以下格式的 JSON 对象。\n" + json.dumps(schema, ensure_ascii=False))
     schema_file = attempt / "schema.json"
     schema_file.write_text(json.dumps(schema), encoding="utf-8")
     prompt_file = attempt / "prompt.txt"
@@ -400,6 +409,14 @@ def invoke(
     answer_file = attempt / "answer.json"
     stdin = ""
 
+    if interactive:
+        reply = agy_acp.run(project, attempt, model, effort, prompt, writable, on_tick, on_permission, on_tool)
+        try:
+            result = decode_object(reply)
+        except ValueError as exc:
+            raise ProviderError("AGY 未返回有效的结构化答复，已保留本轮进度。") from exc
+        answer_file.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        return _validate_result(result, statuses, attempt, assignments, extra_schema, schema)
     if backend == "codex":
         effort_args = ["-c", f'model_reasoning_effort="{effort}"'] if effort else []
         args = [
@@ -525,6 +542,10 @@ def invoke(
         except ValueError as exc:
             raise ProviderError(f"{backend} 返回的结果为空或格式错误，已保留断点。日志见 {out_path}") from exc
 
+    return _validate_result(result, statuses, attempt, assignments, extra_schema, schema)
+
+
+def _validate_result(result, statuses, attempt, assignments, extra_schema, schema):
     if result.get("status") in questions.QUESTIONS and result["status"] in statuses:
         try:
             fields = questions.fields(result)

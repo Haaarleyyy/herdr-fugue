@@ -24,7 +24,8 @@ function message(d,m,i,render={t:theme(),titles:new Map(),plans:0}) {
   if(user)return h_flex().justify_end().w_full().items_center().gap(4).flex_none().child(copy)
     .child(v_flex().rounded(15).bg(t.chrome).max_w(Math.max(160,Math.min(590,d.w-125))).px(15).py(11)
       .when(!!m.scheduledAt,e=>e.child(line("定时执行 · "+stamp(m.scheduledAt),11.5,t.accent)))
-      .child(div().text_size(14).line_height("22px").child(m.text)));
+      .child(div().text_size(14).line_height("22px").child(m.text))
+      .when(!!m.interrupted,e=>e.child(div().pt(4).text_size(12).text_color(t.muted).child(m.interrupted))));
   if(!titles.has(m.route))titles.set(m.route,modelCaption(d.data,m.route,false));
   if(m.role==="plan")render.plans++;
   const latestProposal=m.proposal&&i===d.detail.messages.length-1&&d.detail.stage==="complete";
@@ -38,8 +39,40 @@ function message(d,m,i,render={t:theme(),titles:new Map(),plans:0}) {
       ?proposalCard(d,m):TextView.markdown("msg-"+d.detail.id+"-"+i,m.proposal||m.text).raw_html(false).selectable(true).w_full().text_size(14))
     .when(!!m.activity?.rows?.length,e=>e.child(inlineActivity(d,d.detail.id+"-"+i,m.activity)));
 }
+function permissionPanel(d,p) {
+  const t=theme(), off=!!(d.pending||d.stopping||d.loading||p.decision);
+  const answer=decision=>c=>d.request("tool_permission",c,{id:p.id,decision});
+  const seconds=Math.max(0,Math.ceil(p.expires-Date.now()/1000));
+  const status=p.decision?"正在提交选择":seconds?"剩余 "+Math.ceil(seconds/60)+" 分钟，超时自动拒绝":"已超时";
+  return v_flex().w_full().flex_none().gap(9).p(12).rounded(14).border_1().border_color(t.border)
+    .child(h_flex().items_center().gap(7)
+      .child(provider("agy",16))
+      .child(line("请求权限 · "+p.title,14).font_semibold()).child(gap())
+      .child(button("stop","停止任务","stop",c=>d.request("stop",c),{off:d.stopping||d.pending,h:24})))
+    .when(!!p.detail,e=>e.child(v_flex().id("scope-"+p.id).w_full().flex_none().min_h(0)
+      .max_h(Math.max(56,Math.min(185,d.h-270))).overflow_y_scroll().rounded(8).bg(t.chrome).p(9)
+      .child(div().flex_none().w_full().text_size(13).line_height("19px").child(p.detail))))
+    .when(!!p.reason,e=>e.child(div().text_size(12).text_color(t.muted).child(p.reason)))
+    .child(h_flex().flex_wrap().gap(7).items_center()
+      .child(line(status,11.5,t.dim)).child(gap())
+      .child(button("deny-"+p.id,"拒绝",null,answer("reject"),{border:true,off}))
+      .when(!p.reason,e=>e.child(button("allow-"+p.id,"仅允许这一次",null,answer("allow"),{strong:true,off:off||!seconds}))));
+}
+function blockedPanel(d) {
+  const t=theme(),off=d.pending||d.loading||d.busy();
+  const file=d.job.activity?.rows?.find(r=>r.phase==="error"&&r.kind==="read");
+  return v_flex().w_full().flex_none().gap(7).p(12).rounded(14).border_1().border_color(t.border)
+    .child(line(file?"读取 "+file.label+" 未获授权":"AGY 工具未获授权",14).font_semibold())
+    .child(div().text_size(12.5).text_color(t.muted).child("上次后台运行无法询问权限。重新尝试时，AGY 需要授权的操作会在这里等你确认。"))
+    .child(h_flex().flex_wrap().gap(6).items_center()
+      .child(button("end-blocked","结束本轮",null,c=>d.request("end_blocked",c),{off}))
+      .child(gap())
+      .child(button("local-retry","只读重试",null,c=>d.request("resume",c,"localRetry"),{border:true,off,tip:"请模型只参考项目内资料，切换为只读问答"}))
+      .child(button("resume","重新尝试",null,c=>d.request("resume",c),{strong:true,off})));
+}
 function progress(d) {
   const t=theme(), j=d.job;
+  if(j.permission&&j.run===d.detail?.id&&!d.stopping)return permissionPanel(d,j.permission);
   const status="正在"+phaseName(d,j.stage);
   return h_flex().items_center().gap(9).flex_none().h(45)
     .child(glyph("spinner",16,t.accent).spin(920)).child(line(d.stopping?"正在停止":j.queued?"排队中 · 等待同项目任务结束":status,13,t.muted))
@@ -276,7 +309,7 @@ export function chat(d) {
   if(v?.dispatch&&!(v.stage==="complete"&&d.mode==="team"&&!live))return dispatchBoard(d);
   const status=v?.stage, team=v?.mode==="team", done=status==="complete"||status==="cancelled";
   const waiting=!live&&["input","paused"].includes(status);
-  const foot=live?progress(d):waiting?questionPanel(d):composerAction(d)?composer(d):h_flex().gap(6).h(45).items_center().flex_none()
+  const foot=live?progress(d):v?.blockedTool?blockedPanel(d):waiting?questionPanel(d):composerAction(d)?composer(d):h_flex().gap(6).h(45).items_center().flex_none()
       .child(line(PHASE[status]||"任务已中断",13,t.muted)).child(gap())
       .when(!done,el=>el.child(button("fix-models","更换模型",null,c=>d.go("models",c),{border:true}))
         .child(button("resume","继续任务","chevron-right",c=>d.request("resume",c),{strong:true,off:d.pending||d.busy()||d.loading})))

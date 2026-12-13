@@ -2,6 +2,52 @@ import os, sys, json, time, tempfile, unittest, subprocess
 from pathlib import Path
 from test_flow import FAKE, P, B, R
 
+ACP = '''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+assert sys.argv[1:] == ["acp"]
+def send(**data):
+    print(json.dumps(dict(jsonrpc="2.0",**data)),flush=True)
+def update(event,**data):
+    send(method="session/update",params=dict(sessionId="abc",update=dict(sessionUpdate=event,**data)))
+for line in sys.stdin:
+    msg=json.loads(line)
+    params=msg["params"]
+    result={}
+    if msg["method"]=="initialize":
+        assert params["clientCapabilities"]=={}
+        result=dict(protocolVersion=1)
+    elif msg["method"]=="session/new":
+        assert Path(params["cwd"])==Path.cwd() and not params["mcpServers"]
+        result=dict(sessionId="abc",models=dict(availableModels=[dict(modelId="gemini-4-neon-high")]))
+    elif msg["method"]=="session/set_model":
+        assert params["modelId"]=="gemini-4-neon-high"
+        model=params["modelId"]
+    elif msg["method"]=="session/set_mode":
+        mode=params["modeId"]
+    elif msg["method"]=="session/prompt":
+        assert model and mode in ("accept-edits","plan")
+        Path("sent").write_text(mode+" "+params["prompt"][0]["text"])
+        for i, [name,args,choice] in enumerate(json.loads(Path("tools").read_text())):
+            update("agent_thought_chunk",content=dict(type="text",text="private-test"))
+            update("agent_message_chunk",content=dict(type="text",text="before tool"))
+            tool=dict(toolCallId=str(i),name=name,args=args,rawInput=args,kind="read" if name=="read_file" else "execute")
+            update("tool_call",**tool)
+            options=[dict(kind=k,optionId=k+"-opaque") for k in ("allow_always","allow_once","reject_once")]
+            send(id=str(i),method="session/request_permission",params=dict(sessionId="abc",options=options,toolCall=tool))
+            reply=json.loads(sys.stdin.readline())
+            assert reply["id"]==str(i) and reply["result"]["outcome"]==dict(outcome="selected",optionId=choice+"-opaque")
+            update("tool_call_update",toolCallId=str(i),status="completed" if choice=="allow_once" else "failed",rawOutput="private-test")
+        if not Path("empty").exists():
+            raw=json.dumps(dict(status="done" if mode=="accept-edits" else "ready",summary="只返回这句"))
+            for part in (raw[:5],raw[5:]):
+                update("agent_message_chunk",content=dict(type="text",text=part))
+        result=dict(stopReason="end_turn")
+    else:
+        raise AssertionError(msg["method"])
+    send(id=msg["id"],result=result)
+'''
+
 class DesktopTest(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -41,6 +87,106 @@ class DesktopTest(unittest.TestCase):
         return self.data["detail"]
     def steps(self,*steps):
         (self.p/"scenario.json").write_text(json.dumps(steps))
+    def acp(self, *tools):
+        (self.p.parent/"agy").write_text(ACP)
+        (self.p/"tools").write_text(json.dumps(tools))
+        return dict(route="agy:"+P[1],interactiveTools=True)
+    def permission(self, job, old=None):
+        end=time.monotonic()+6
+        while time.monotonic()<end:
+            current=json.loads(Path(self.data["jobPath"]).read_text())
+            p=current.get("permission")
+            if p and p["id"]!=old:
+                self.data=self.call("sync",job["run"])
+                self.assertEqual(self.data["job"]["permission"],p)
+                return dict(key=job["key"],id=job["run"],permissionId=p["id"])
+            self.assertTrue(current["busy"],current)
+            time.sleep(.05)
+        self.fail("no permission prompt")
+    def test_acp_one_decision_per_call(self):
+        opts=self.acp(["read_file",{"Path":"/example dir/REVIEW.md"},"allow_once"],
+                      ["run_command",{"CommandLine":"ls folder"},"reject_once"])
+        job=self.send("start",mode="edit",**opts)
+        first=self.permission(job)
+        self.assertEqual(self.data["job"]["permission"]["detail"],"/example dir/REVIEW.md")
+        for invalid in (dict(key="f"*32),dict(id="chat-"+"0"*32),dict(permissionId="111")):
+            self.rejected(action="tool_permission",decision="allow",**(first|invalid))
+        self.send("tool_permission",decision="allow",**first)
+        self.rejected(action="tool_permission",decision="allow",**first)
+        second=self.permission(job,first["permissionId"])
+        self.assertIn("ls folder",self.data["job"]["permission"]["detail"])
+        self.rejected(action="tool_permission",decision="allow",**first)
+        self.send("tool_permission",decision="reject",**second)
+        d=self.wait()
+        self.assertEqual(d["stage"],"complete")
+        self.assertEqual(d["messages"][-1]["text"],"只返回这句")
+        self.assertEqual([r["phase"] for r in d["messages"][-1]["activity"]["rows"]],["done","error"])
+        self.assertNotIn("permission",self.data["job"])
+        self.assertTrue((self.p/"sent").read_text().startswith("accept-edits "))
+        for hidden in ("ls folder","private-test","example dir"):
+            self.assertNotIn(hidden,json.dumps(self.data))
+    def test_acp_read_only_denial_empty_and_stop(self):
+        opts=self.acp(["run_command",{"CommandLine":"echo hello"},"reject_once"])
+        (self.p/"empty").touch()
+        job=self.send("start",mode="ask",**opts)
+        first=self.permission(job)
+        self.assertIn("只读",self.data["job"]["permission"]["reason"])
+        self.rejected(action="tool_permission",decision="allow",**first)
+        self.send("tool_permission",decision="reject",**first)
+        d=self.wait()
+        self.assertEqual(d["stage"],"complete")
+        self.assertEqual(len(d["messages"]),1)
+        self.assertIn("未获授权",d["messages"][-1]["interrupted"])
+        job=self.send("reply",mode="ask",**opts)
+        second=self.permission(job)
+        self.send("stop",key=job["key"])
+        self.wait(True)
+        self.assertNotIn("permission",self.data["job"])
+        self.rejected(action="tool_permission",decision="allow",**second)
+    def test_acp_recover_legacy_blocked_turn(self):
+        self.steps(["agy",P[1],"denied"])
+        self.send("start",mode="edit",route="agy:"+P[1])
+        self.assertTrue(self.wait(True)["blockedTool"])
+        self.rejected(action="end_blocked",id=self.data["detail"]["id"],key=self.data["job"]["key"],token="stale")
+        self.send("resume",localRetry=True,**self.acp())
+        d=self.wait()
+        self.assertEqual((d["mode"],d["stage"],len(d["messages"])),("ask","complete",2))
+        self.assertTrue((self.p/"sent").read_text().startswith("plan "))
+        self.assertIn("不要执行命令",(self.p/"sent").read_text())
+    def test_acp_end_blocked_does_not_run_anything(self):
+        self.steps(["agy",P[1],"denied"])
+        job=self.send("start",mode="edit",route="agy:"+P[1])
+        d=self.wait(True)
+        self.send("end_blocked",key=job["key"])
+        after=self.call("sync",job["run"])
+        self.assertEqual(after["detail"]["stage"],"complete")
+        self.assertEqual(len(after["detail"]["messages"]),len(d["messages"]))
+        self.assertNotIn("error",after["job"])
+        self.assertEqual(len((self.p/"calls").read_text().splitlines()),1)
+    def test_acp_unlisted_model_does_not_prompt(self):
+        self.acp()
+        self.send("start",mode="ask",interactiveTools=True,route="agy:missing")
+        self.wait(True)
+        self.assertIn("missing",self.data["job"]["error"])
+        self.assertFalse((self.p/"sent").exists())
+    def test_acp_unreviewable_input_cannot_be_approved(self):
+        from agy_acp import permission_preview
+        for args in ({"CommandLine":"token=hidden"}, {"access_token":"private"}, {"Path":"x"*4100}, {"Path":"a\u202eb"}, {}):
+            preview=permission_preview(dict(name="read_file",rawInput=args),True)
+            self.assertIn("reason",preview)
+            self.assertNotIn("detail",preview)
+        tool=dict(name="read_file",rawInput={"Path":"shown"},args={"Path":"other"})
+        self.assertIn("reason",permission_preview(tool,True))
+    def test_acp_timeout_rejects_and_clears_prompt(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import desktop
+        worker=desktop.Worker(SimpleNamespace(data=self.p),dict(action="start"),dict(key="abc"))
+        worker.tracker=desktop.Activity(self.p)
+        with patch.object(desktop,"TOOL_WAIT",0), patch.object(worker,"update"):
+            self.assertFalse(worker.tool_permission(dict(title="读取文件"),None))
+        self.assertNotIn("permission",worker.job)
+        self.assertIn("超时",worker.job["notice"])
     def test_gate(self):
         self.steps(P,P,B,R)
         self.send("start")
