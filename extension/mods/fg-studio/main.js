@@ -5,7 +5,7 @@ import { button, line, leaf, gap, glyph, MODES, PHASE, ROLES, LEADS } from "./ui
 import { modes, models, history, references, conversationMenu } from "./pages.js";
 import { toggleActivity } from "./activity.js";
 import { answerText } from "./question.js";
-import { binChanged, background, publish, restore, draftKey } from "./workspace.js";
+import { binChanged, background, publish, restore, draftKey, unsent } from "./workspace.js";
 import { chat } from "./chat.js";
 import { cloneOrchestra } from "./orchestra.js";
 
@@ -297,6 +297,7 @@ export default class Studio extends View {
   poll(c) {
     if(!this.tab)this.identify(c);
     binChanged(this,c);
+    if(this.tab && this.data && shared("fg-studio.nav."+this.tab)?.unsent!==unsent(this))this.publish();
     if(this.polling||this.pending||this.loading||!this.data)return;
     const active=this.data.jobs||[];
     if(!active.length&&!this.busy()&&(this.tab!==focused()?.tab||Date.now()-(this.lastPoll||0)<3900))return;

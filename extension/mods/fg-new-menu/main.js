@@ -1,6 +1,7 @@
 // Modified for FUGUE Desktop 1.5.0 · Herdr Chinese layout and desktop integration.
 import { ConversationMenu } from "./conversation.js";
 import { ProjectDialog } from "./project.js";
+import { UpdateDialog } from "./update.js";
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { checking, theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
@@ -62,6 +63,7 @@ function shortcut(name) {
 
 export default class NewMenu extends View {
   init(_props, cx) {
+    if(props()?.update){this.update=new UpdateDialog(cx);return;}
     if(props()?.conversation){this.conversation=new ConversationMenu(cx);return;}
     if(props()?.project){this.project=new ProjectDialog(cx);return;}
     const machine = spaces().find(s => s.active)?.machine;
@@ -87,6 +89,7 @@ export default class NewMenu extends View {
       .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
   }
   render() {
+    if(this.update)return this.update.render();
     if(this.conversation)return this.conversation.render();
     if(this.project)return this.project.render();
     const t = theme();

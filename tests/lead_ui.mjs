@@ -4,11 +4,13 @@ import {readFileSync} from "node:fs";
 import vm from "node:vm";
 
 const buttons = new Map();
+const renderedText = [];
 function element() {
   let id;
   return new Proxy({}, {get(_, key, el) {
     if (key === "when") return (yes, fn) => yes ? fn(el) : el;
     if (key === "id") return name => {id = name; return el;};
+    if (key === "child") return value => {if (typeof value==="string") renderedText.push(value); return el;};
     if (key === "on_click") return fn => {buttons.set(id, fn); return el;};
     return () => el;
   }});
@@ -216,3 +218,54 @@ solo.request("start",cx);
 await pending;
 assert.equal(request.route,"codex:removed-model");
 console.log("Verified default effort reset across team, dispatch, Orchestra and solo requests.");
+
+// The update dialog checks only on demand. The action pins precisely the SHA on screen.
+const updaterSource=readFileSync(new URL("../extension/mods/fg-new-menu/update.js",import.meta.url),"utf8")
+  .replace(/^import .*$/gm,"").replace(/^export /gm,"");
+const currentRev="1".repeat(40), nextRev="2".repeat(40);
+const updates=[], guard={busy:false,unsent:false};
+let updateResponse={state:"available",current:currentRev,latest:nextRev};
+const modal=vm.createContext({
+  appHome:()=>"/app",checking:()=>false,theme:()=>({}),div:element,svg:element,image:element,
+  h_flex:element,v_flex:element,panes:()=>[{mod:"fg-studio",tab:"t"}],shared:()=>guard,
+  exec:async (file,args)=>{
+    assert.equal(file,"/app/data/fg-studio/engine/flow");
+    updates.push([...args]);
+    return {stdout:JSON.stringify(updateResponse)};
+  }
+});
+vm.runInContext(updaterSource+"\nthis.Dialog=UpdateDialog",modal);
+const updateWindow=new modal.Dialog(cx);
+function updateState(label,enabled){
+  renderedText.length=0;buttons.clear();
+  updateWindow.render();
+  assert(renderedText.includes(label),renderedText.join(" "));
+  assert.equal(buttons.has("update-action"),enabled);
+}
+updateState("检查中…",false);
+await pending;
+assert.deepEqual(updates,[["update-helper","check"]]);
+guard.busy=true;
+updateState("一键更新",false);
+guard.busy=false;guard.unsent=true;
+updateState("一键更新",false);
+guard.unsent=false;
+updateState("一键更新",true);
+updateResponse={state:"updated",current:nextRev,latest:nextRev};
+buttons.get("update-action")({},cx);
+updateWindow.request(cx,true);
+updateState("更新中…",false);
+assert(!buttons.has("update-close"));
+await pending;
+assert.deepEqual(updates,[["update-helper","check"],["update-helper","apply",nextRev]]);
+updateState("更新完成",true);
+updateResponse={state:"current",current:nextRev,latest:nextRev};
+buttons.get("update-action")({},cx);
+await pending;
+updateState("已是最新版本",true);
+updateResponse={state:"error",error:"检查失败"};
+buttons.get("update-action")({},cx);
+await pending;
+updateState("检查失败",true);
+assert.equal(updates.at(-1)[1],"check");
+console.log("Verified update check, blocking tasks/drafts, pinned install, double-click prevention, result and retry.");

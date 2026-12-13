@@ -49,6 +49,13 @@ function index(folder,items,job,selected,background=false) {
   if(pos<0)next.unshift(row);else next[pos]=row;
   setShared(KEY,next);
 }
+// Only publish a boolean. Hot reloading the mod would discard in-memory drafts.
+export function unsent(d) {
+  return !!(d.input.value() || d.files.length || d.answer?.value() || d.childInput?.value() ||
+    d.orchNudgeInput?.value() ||
+    Object.values(d.drafts).some(x=>x.text || x.files?.length) ||
+    Object.values(d.childDrafts||{}).some(Boolean) || Object.values(d.answers||{}).some(x=>x.text));
+}
 export function publish(d) {
   if(!d.tab||!d.data||!d.folder)return;
   const selected=d.detail?.id||"";
@@ -59,7 +66,7 @@ export function publish(d) {
   const drafts=Object.values(d.drafts).filter(x=>x.blank&&x.id!==d.blank)
     .map(x=>({id:x.id,folder:x.folder,agent:x.dispatch?"dispatch":x.parallel?"parallel":x.mode==="orchestra"?"orchestra":x.mode==="team"?"team":x.route?.split(":")[0]}));
   if(!selected&&d.blank&&!d.follow&&d.hideBlank!==d.blank)drafts.unshift({id:d.blank,folder:d.folder,agent:d.dispatch?"dispatch":d.parallel?"parallel":d.mode==="orchestra"?"orchestra":d.mode==="team"?"team":d.route?.split(":")[0]});
-  const entry={folder:d.folder,uid:d.uid,page:d.page,selected,highlighted,busy:all.busy,run:all.run,runs:all.runs,
+  const entry={folder:d.folder,uid:d.uid,page:d.page,selected,highlighted,unsent:unsent(d),busy:all.busy,run:all.run,runs:all.runs,
     items:items.slice(0,18),drafts,blank:!d.follow?d.blank:"",source:d.source};
   const key="fg-studio.nav."+d.tab;
   if(JSON.stringify(shared(key))!==JSON.stringify(entry))setShared(key,entry);

@@ -13,7 +13,9 @@
 | `extension/data/fg-studio/engine/dispatch.py` | Herdr Core 父子任务、独立控制与结果汇总 |
 | `extension/data/fg-studio/engine/workflow.py` | 方案确认、实施、审核和重试 |
 | `extension/data/fg-studio/engine/providers.py` | 调用本机模型客户端并解析结构化结果 |
-| `manage.py`、`install.command` | 从源码安装、更新与移除 |
+| `manage.py`、`install.command` | 从源码安装、识别 Git 基线与移除 |
+| `extension/data/fg-studio/engine/installer.py`、`updater.py` | 受管目录安装、远端检查、三方合并、校验与备份 |
+| `extension/mods/fg-new-menu/update.js` | 版本检查与一键更新对话框 |
 
 ## 验证命令
 
@@ -29,6 +31,7 @@ node tests/lead_ui.mjs
 - `run.py` 在临时目录运行工作流、桌面、用量和安装管理测试。深度编排覆盖中断、人工确认与拒绝、越界暂停、无效分工、延迟返工和并行问答恢复等路径。固定的示例型号仅用于测试协议断言。
 - `dispatch_e2e.py` 依赖 macOS 的 Herdr Core。脚本在临时 HOME 和独立 Core 会话里启动模拟客户端，验证深度编排子终端和终审返工，轮流验证四种主控的多轮分工、追问与汇总，并覆盖缺少 Codex、分工格式异常、并行、单项失败、停止、接管和重试。
 - `lead_ui.mjs` 使用 Node.js 和模拟界面验证主控切换、型号选择、讨论轮数、深度编排工位选择、单次授权和单客户端场景。
+- `test_updater.py` 由 `run.py` 调用，在临时 Git 仓库中验证更新、合并冲突、远端变化、安装锁、并发修改和备份。界面测试覆盖提交号绑定、防止重复点击、草稿保护和重试。
 - `check_mods.py` 需要 PATH 中有 `herdr-app`，使用临时源码副本检查 19 个桌面组件。该检查会加载原生组件，部分组件会访问本机 Herdr Core。检查器退出时可能提示后台计时器或异步任务仍在等待。
 
 验证环境为 macOS、Herdr 0.1.21、Herdr Core 0.1.23 和 Python 3.12。上述测试不验证供应商的实时网络、账号权限、计费或回复质量。没有验证 Windows、Linux 或远程部署。

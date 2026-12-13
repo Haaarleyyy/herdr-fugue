@@ -21,5 +21,5 @@ with tempfile.TemporaryDirectory() as tmp:
     (copy/"flow").chmod(0o755)
     env=dict(os.environ,HOME=tmp,PATH=str(Path(sys.executable).parent)+os.pathsep+os.environ["PATH"])
     env.pop("HERDR_APP_HOME",None)
-    for cwd,units in [(tests,["test_manage","test_usage"]),(copy,["test_desktop","test_flow","test_orchestra","test_orchestra_review"])]:
+    for cwd,units in [(tests,["test_manage","test_usage","test_updater"]),(copy,["test_desktop","test_flow","test_orchestra","test_orchestra_review"])]:
         subprocess.run([sys.executable,"-B","-m","unittest","-v",*units],cwd=cwd,env=env,check=True)

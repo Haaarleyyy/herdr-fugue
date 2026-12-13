@@ -62,6 +62,7 @@ export function startUsage(cx) {
   cx.spawn(async ctx => {
     for (;;) {
       const command = await nextCommand();
+      if (command === "update") openOverlay({mod:"fg-new-menu",kind:"dialog",width:448,height:292,props:{update:true}});
       if (command === "desk" || command.startsWith("desk-")) desktop(command, ctx);
       if (command === "usage") showUsage();
       if (command === "usage-stats") showUsage("stats");

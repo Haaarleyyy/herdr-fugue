@@ -7,6 +7,11 @@
       "words": "赋格 desktop chat"
     },
     {
+      "title": "赋格 · 检查版本更新",
+      "command": "fg-rail.update",
+      "words": "Fugue 升级 update"
+    },
+    {
       "title": "在当前项目中新建对话",
       "command": "fg-rail.desk-new",
       "words": "赋格 desktop chat"

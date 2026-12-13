@@ -39,6 +39,10 @@ for py in "/opt/homebrew/bin/python3" "/usr/local/bin/python3" "$HOME/.local/bin
             shift
             exec "$py" -I -B "$here/../../../mods/fg-rail/usage.py" "$@"
         fi
+        if [ "${1-}" = update-helper ]; then
+            shift
+            exec "$py" -I -B "$here/updater.py" "$@"
+        fi
         if [ "${1-}" = desktop ]; then
             shift
             exec "$py" -B "$here/desktop.py" "$@"
