@@ -256,6 +256,25 @@ activity(2,"DONE","mcp_agy-fast_fast_batch_search",{"queries":[{"pattern":"hidde
         self.assertFalse((self.p/".herdr-flow").exists())
         self.assertFalse(Path(self.data["jobPath"]).exists())
 
+    def test_saved_effort_after_codex_cache_change(self):
+        self.env["CODEX_HOME"] = str(self.p.parent)
+        cache = self.p.parent / "models_cache.json"
+        model = "gpt-6.2-sol"
+        base = "codex:" + model
+        routes = dict(self.base["routes"], plan=base+"@max")
+        self.send("save", routes=routes)
+        for levels in ([], ["low", "medium"]):
+            cache.write_text(json.dumps({"models":[{"slug":model,"supported_reasoning_levels":levels}]}))
+            self.data = self.call("load", "")
+            self.assertEqual(self.data["routes"]["plan"], base+"@max")
+            item = next(m for m in self.data["models"] if m["route"] == base)
+            self.assertEqual([c["effort"] for c in item["choices"]], ["", *levels])
+            self.assertIn("未列出 max", self.rejected(routes=routes))
+            self.assertFalse(Path(self.data["jobPath"]).exists())
+        self.steps(["codex", model, "ready"])
+        self.send("start", routes=dict(routes, plan=base))
+        self.assertEqual(self.wait()["stage"], "confirm")
+
     def test_custom_app_home_and_separate_projects(self):
         other=self.p.parent/"配置路径"
         self.env["HERDR_APP_HOME"]=str(other)

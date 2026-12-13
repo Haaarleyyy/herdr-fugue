@@ -37,7 +37,7 @@ function studio(installed) {
   const d = Object.assign(new ctx.Studio(), {
     mode:"team", page:"chat", route:"codex:default", job:{}, agents:{}, files:[],
     input:{value:()=>"Check project",set_value(){}}, w:720,
-    data:{models,health,core:true}, bridge:async ()=>({run:"test"})
+    data:{models,health,presets:[],core:true}, bridge:async ()=>({run:"test"})
   });
   d.pickAgent("dispatch",cx);
   return d;
@@ -160,6 +160,63 @@ click(effBand,"eff7");
 click(effBand,"select");
 assert.equal(effBand.orchestra.lead,"codex:gpt-6.3-astra@persistent");
 console.log("Verified Orchestra configuration, mode switching, Codex efforts and per-question consent.");
+
+// The catalog can shrink after a project, template or draft has saved an override.
+const baseModel="codex:gpt-6.2-sol", stale=baseModel+"@max";
+const availableModel={backend:"codex",route:baseModel,title:"Codex · GPT-6.2 Sol",
+  choices:[{effort:"",route:baseModel},{effort:"low",route:baseModel+"@low"}]};
+const team=studio(["codex"]);
+team.pickAgent("team",cx);
+team.data.models=[availableModel];
+team.routes={plan:stale,build:baseModel+"@low"};
+team.go("models",cx);
+click(team,"role0");
+assert.equal(ctx.effortLabel(team.data,stale),"Max（未列出）");
+draw(team);
+assert(buttons.has("fg-eff1")&&!buttons.has("fg-eff2"));
+click(team,"eff0");
+click(team,"select");
+team.request("start",cx);
+await pending;
+assert.equal(request.routes.plan,baseModel);
+assert.equal(request.routes.build,baseModel+"@low");
+
+const lead=studio(["codex"]);
+lead.data.models=[{...availableModel,choices:availableModel.choices.slice(0,1)}];
+lead.route=stale;
+lead.dispatch=[stale];
+for(const button of ["lead-model","child-model0"]){
+  click(lead,button);
+  draw(lead);
+  assert(!buttons.has("fg-eff1"));
+  click(lead,"eff0");
+  click(lead,"select");
+}
+lead.request("start",cx);
+await pending;
+assert.equal(request.route,baseModel);
+assert.deepEqual(request.delegates,[baseModel]);
+
+effBand.data.models.push(availableModel);
+effBand.orchestra.workers[0].route=stale;
+click(effBand,"orch-w-0");
+click(effBand,"eff0");
+click(effBand,"select");
+effBand.request("start",cx);
+await pending;
+assert.equal(request.config.workers[0].route,baseModel);
+assert.equal(request.config.lead,"codex:gpt-6.3-astra@persistent");
+
+const solo=studio(["codex"]);
+solo.pickAgent("codex",cx);
+solo.chooseRoute("codex:removed-model@max");
+solo.go("models",cx);
+click(solo,"role0");
+click(solo,"eff0");
+solo.request("start",cx);
+await pending;
+assert.equal(request.route,"codex:removed-model");
+console.log("Verified default effort reset across team, dispatch, Orchestra and solo requests.");
 
 function editable(){
   let text="";

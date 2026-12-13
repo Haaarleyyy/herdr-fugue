@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { openOverlay,theme,run } from "herdr";
-import { AGENTS, EFFORT_LABELS, LEADS, agentPicker, MODES, ROLES, PHASE, PROVIDERS, line, glyph, provider, clickable, button, gap, box, scroll, stamp, family, caption, presetName } from "./ui.js";
+import { AGENTS, EFFORT_LABELS, LEADS, agentPicker, MODES, ROLES, PHASE, PROVIDERS, line, glyph, provider, clickable, button, gap, box, scroll, stamp, family, caption, effortLabel, presetName } from "./ui.js";
 
 const levels = EFFORT_LABELS;
 const subhead = s => line(s,12,theme().dim).mt(13).mb(4).font_medium().flex_none();
@@ -75,6 +75,7 @@ function orchestraSlot(d, k) {
 function modelList(d) {
   const t=theme(),k=d.role,slot=k.startsWith("child")?Number(k.slice(5)):-1,orch=orchestraSlot(d,k);
   const route=orch?orch.get():slot>=0?d.dispatch[slot]:k==="solo"?d.route:d.routes[k],f=family(d.data,route);
+  const choices=f?.choices||[{effort:"",route:route.split("@")[0]}];
   const set=value=>{if(orch)orch.set(value);else if(slot>=0)d.dispatch[slot]=value;else if(k==="solo") d.chooseRoute(value);else d.routes[k]=value;};
   const back=()=>{if(d.dispatch||orch)d.page="chat";d.role=null;d.publish();};
   const lead=!!d.dispatch&&slot<0;
@@ -95,8 +96,8 @@ function modelList(d) {
     .child(scroll("model-list-"+d.filter).gap(1).children(options.map((m,i)=>
       choice("mdl"+i,f===m,()=>set(m.route)).child(line(m.title.split(" · ").pop(),13).flex_1()).child(checked(f===m)))))
     .child(div().h(1).bg(t.border).flex_none().mt(8))
-    .child(subhead("已选   "+caption(d.data,route)+"   ·   推理强度"))
-    .child(h_flex().gap(4).flex_wrap().flex_none().children((f?.choices||[{effort:"",route}]).map((o,i)=>
+    .child(subhead("已选   "+caption(d.data,route)+"   ·   推理强度   "+effortLabel(d.data,route)))
+    .child(h_flex().gap(4).flex_wrap().flex_none().children(choices.map((o,i)=>
       button("eff"+i,levels[o.effort]||o.effort,null,()=>set(o.route),{on:o.route===route,border:true,h:28}))));
 }
 export function models(d) {
@@ -122,22 +123,20 @@ export function models(d) {
         }))))
       .child(subhead(orch?"各阶段与子代理工位模型":team?"各阶段使用的模型":"模型与推理强度"))
       .when(orch,el=>el.child(box().children(orchRows.map(([key,label,route],i)=>{
-        const f=family(d.data,route), b=route.split(":")[0];
-        const level=f?.choices.find(o=>o.route===route)?.effort;
+        const b=route.split(":")[0];
         return choice("orole"+i,false,()=>{d.role=key;d.filter=b;})
           .child(line(label,12.5,t.muted).w(d.w<440?70:86).flex_none())
           .child(provider(b)).child(line(caption(d.data,route),13).flex_1().font_medium())
           .when(d.w>525,x=>x.child(line(PROVIDERS[b],12,t.dim)))
-          .child(line(level?(levels[level]||level):"默认",12,t.muted)).child(glyph("chevron-right",13,t.dim)).tooltip(route);
+          .child(line(effortLabel(d.data,route),12,t.muted)).child(glyph("chevron-right",13,t.dim)).tooltip(route);
       }))))
       .when(!orch,el=>el.child(box().children(roles.map((k,i)=>{
-        const route=k==="solo"?d.route:routes[k],f=family(d.data,route), b=route.split(":")[0];
-        const level=f?.choices.find(o=>o.route===route)?.effort;
+        const route=k==="solo"?d.route:routes[k], b=route.split(":")[0];
         return choice("role"+i,false,()=>{d.role=k;d.filter=b;})
           .child(line(ROLES[k]||(d.dispatch?"主控模型":"当前模型"),12.5,t.muted).w(d.w<440?56:74).flex_none())
           .child(provider(b)).child(line(caption(d.data,route),13).flex_1().font_medium())
           .when(d.w>525,x=>x.child(line(PROVIDERS[b],12,t.dim)))
-          .child(line(level?(levels[level]||level):"默认",12,t.muted)).child(glyph("chevron-right",13,t.dim)).tooltip(route);
+          .child(line(effortLabel(d.data,route),12,t.muted)).child(glyph("chevron-right",13,t.dim)).tooltip(route);
       }))))
       .when(team||orch,el=>el.child(h_flex().items_center().mt(7).flex_none()
         .child(button("gate-setting",d.gate?"先确认方案":"自动实施",d.gate?"circle-check":"layers",()=>d.gate=!d.gate,{on:d.gate}))

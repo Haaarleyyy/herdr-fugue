@@ -409,9 +409,20 @@ class Workspace:
             else:
                 roles = []
             required = [routes[k] for k in roles]
-        missing = sorted({parse_route(route)[0] for route in required if not shutil.which(parse_route(route)[0])})
+        parsed = [parse_route(route) for route in required]
+        missing = sorted({backend for backend, _, _ in parsed if not shutil.which(backend)})
         if missing:
             raise ValueError("未找到 " + "、".join(missing) + "，请在「模型配置」里选择本机已安装的服务。")
+        # A saved preset or an open draft may predate the current Codex catalog.
+        # Check editable choices without rewriting pinned routes on retries or consent.
+        if action in ("start", "follow", "reply", "feedback", "approve"):
+            overrides = [(slug, effort) for backend, slug, effort in parsed if backend == "codex" and effort]
+            if overrides:
+                declared = {m.slug: m.supported_efforts for m in discover_models() if m.backend == "codex"}
+                for slug, effort in overrides:
+                    levels = declared.get(slug)
+                    if levels is not None and effort not in levels:
+                        raise ValueError(f"Codex 的 {slug} 当前未列出 {effort} 强度，请在模型配置中选择「默认」或其他可用档位。")
 
     def launch(self, req):
         if req["action"] not in {"start", "reply", "follow", "resume", "dispatch", *DECISIONS, *questions.RESPONSES}:
