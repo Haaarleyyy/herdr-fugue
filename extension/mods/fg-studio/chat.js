@@ -5,7 +5,7 @@ import { activityPanel } from "./activity.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, Textarea } from "gpui-base";
 import { theme, run, notify } from "herdr";
-import { AGENTS,agentPicker,MODES, ROLES, PHASE, line, glyph, provider, clickable, button, gap, logo, scroll, elapsed, leaf, presetName, caption, family, effortLabel } from "./ui.js";
+import { AGENTS,agentPicker,MODES, ROLES, PHASE, line, glyph, provider, clickable, button, gap, logo, scroll, threadView, elapsed, leaf, presetName, caption, family, effortLabel } from "./ui.js";
 
 const starters=[
   ["book","了解项目","ask","请梳理这个项目的用途、目录结构和启动方式，指出最值得先读的三个文件。"],
@@ -69,11 +69,51 @@ function modelPicker(d) {
     d.go("models",c);d.role="solo";d.filter=backend;
   },{arrow:true,tip}).flex_initial().min_w(0);
 }
-function composer(d,action) {
+// Resolve the current turn at submit time, including handoffs and plan feedback.
+function composerAction(d) {
+  const v=d.detail;
+  if(!v)return "start";
+  if(v.dispatch&&d.mode!=="team")return null;
+  if(v.stage==="confirm")return "feedback";
+  if(v.stage!=="complete")return null;
+  return v.mode==="team"||v.mode==="orchestra"||d.mode==="team"?"follow":"reply";
+}
+function canSend(d) {
+  return d.page==="chat"&&!!d.data&&!d.pending&&!d.loading&&!d.busy()&&!!d.input.value().trim()
+    &&(!d.parallel||d.parallel.length>=2)
+    &&(!d.dispatch||d.dispatch.length>0&&!d.missing().length&&d.data.core!==false)
+    &&(d.mode!=="orchestra"||!!d.orchestra&&!d.missing().length);
+}
+function sendMessage(d,c) {
+  const action=composerAction(d);
+  if(action&&canSend(d))d.request(action,c);
+}
+export function initComposer(d) {
+  const input=d.input;
+  // Use native submit events so IME composition and pasted newlines stay local.
+  const nativeSubmit=typeof input.set_submit_on_enter==="function";
+  if(nativeSubmit)input.set_submit_on_enter(true);
+  input.on("submit",(event,c)=>{
+    if(event.shift||event.secondary||d.page!=="chat"||!composerAction(d))return;
+    // Older Herdr textareas insert a newline before reporting submit. Remove
+    // only that newline, including when the caret is in the middle of a draft.
+    if(!nativeSubmit){
+      const {start,end}=input.selected_range();
+      if(start===end&&start>0&&input.value()[start-1]==="\n"){
+        input.set_selected_range({start:start-1,end});
+        input.replace("");
+      }
+    }
+    sendMessage(d,c);
+    c.notify();
+  });
+}
+function composer(d) {
+  const action=composerAction(d);
   const t=theme(),feedback=action==="feedback",team=d.mode==="team",orch=d.mode==="orchestra",narrow=d.w<565, tiny=d.w<420;
   const name=team?presetName(d.data,d.routes):"";
   const multi=!!d.parallel;
-  const disabled=!d.input.value().trim()||d.pending||d.loading||d.busy()||(multi&&d.parallel.length<2)||!!d.dispatch&&(!d.dispatch.length||d.missing().length||d.data?.core===false)||(orch&&(!d.orchestra||d.missing().length));
+  const disabled=!action||!canSend(d);
   const handoff=d.detail?.mode!=="team"&&action==="follow"&&team;
   const solo=!!d.detail&&!team&&!orch&&action==="reply";
   const send=feedback?"发送意见":["follow","reply"].includes(action)?"继续对话":"发送任务";
@@ -107,7 +147,7 @@ function composer(d,action) {
         .child(gap())
         .when((team||orch)&&!feedback,el=>el.child(button("gate",narrow?"":d.gate?"先确认方案":"自动实施",d.gate?"circle-check":"spark",
           ()=>d.gate=!d.gate,{color:d.gate?t.muted:"#B97717",tip:d.gate?"先确认方案 · 点击切换自动实施":"自动实施 · 点击改为先确认方案"})))
-        .child(button("send",feedback&&!tiny?"发送意见":"","send",c=>d.request(action,c),{tip:multi?"分别发送给所选 Agent":send,round:true,strong:true,i:18,h:32,off:disabled}))))
+        .child(button("send",feedback&&!tiny?"发送意见":"","send",c=>sendMessage(d,c),{tip:(multi?"分别发送给所选 Agent":send)+" · Enter 发送，Shift+Enter 换行",round:true,strong:true,i:18,h:32,off:disabled}))))
     .when(d.extras,el=>el.child(h_flex().gap(6).items_center().flex_wrap().flex_none()
       .when(!feedback,x=>x.child(button("schedule","定时执行","calendar",c=>{d.extras=false;d.request(action,c,"schedule");},{border:true,off:d.pending||d.loading||d.busy()})))
       .child(button("files","引用本机文件","clip",c=>d.attach(c),{border:true,tip:"将本机文件路径随消息发送给模型"}))
@@ -127,7 +167,7 @@ function home(d) {
       .child(v_flex().w_full().gap(11).flex_none().child(agentPicker(d))
         .when(!!d.dispatch,e=>e.child(roster(d)))
         .when(d.mode==="orchestra",e=>e.child(orchestraRoster(d)))
-        .child(composer(d,"start")))
+        .child(composer(d)))
       .when(d.missing().length>0,el=>el.child(button("setup","缺少所选客户端，配置本机模型","sliders",c=>d.go("models",c),{border:true})))
       .child(h_flex().items_center().justify_center().flex_wrap().gap(8)
         .children(starters.map(([icon,label,mode,text],i)=>button("starter"+i,label,icon,()=>{
@@ -144,8 +184,7 @@ export function chat(d) {
   if(v?.dispatch&&!(v.stage==="complete"&&d.mode==="team"&&!live))return dispatchBoard(d);
   const status=v?.stage, team=v?.mode==="team", done=status==="complete"||status==="cancelled";
   const waiting=!live&&["input","paused"].includes(status);
-  const foot=live?progress(d):waiting?questionPanel(d):status==="confirm"?composer(d,"feedback"):
-    status==="complete"?composer(d,team||d.mode==="team"?"follow":"reply"):h_flex().gap(6).h(45).items_center().flex_none()
+  const foot=live?progress(d):waiting?questionPanel(d):composerAction(d)?composer(d):h_flex().gap(6).h(45).items_center().flex_none()
       .child(line(PHASE[status]||"任务已中断",13,t.muted)).child(gap())
       .when(!done,el=>el.child(button("fix-models","更换模型",null,c=>d.go("models",c),{border:true}))
         .child(button("resume","继续任务","chevron-right",c=>d.request("resume",c),{strong:true,off:d.pending||d.busy()||d.loading})))
@@ -167,9 +206,9 @@ export function chat(d) {
           .child(glyph(seen&&!on?"circle-check":"square",13,on?t.accent:seen?"#219669":t.dim))
           .child(line(role==="plan"?"方案":role==="build"?"实施":"审核",12,on?t.foreground:t.muted));
       })).child(gap()).child(line(live?"运行中":PHASE[status]||"待继续",12,t.muted))))
-    .child(scroll("thread").w_full().max_w(790).track_scroll(d.scroll).gap(22).pt(14).pb(25)
+    .child(threadView(d,"thread",v_flex().gap(22).pt(14)
       .children((v?.messages||[]).map((m,i)=>message(d,m,i)))
       .when(!v&&!!d.pendingText,el=>el.child(message(d,{role:"user",text:d.pendingText},0)))
-      .when(!!d.job.notice&&d.job.run===v?.id,el=>el.child(line(d.job.notice,12,t.muted))))
+      .when(!!d.job.notice&&d.job.run===v?.id,el=>el.child(line(d.job.notice,12,t.muted))),25))
     .child(v_flex().flex_none().w_full().max_w(790).pt(6).when(!d.job.queued&&(!waiting||d.h>570),el=>el.child(activityPanel(d))).child(foot));
 }

@@ -4,12 +4,14 @@ import {readFileSync} from "node:fs";
 import vm from "node:vm";
 
 const buttons = new Map();
+const sizes = new Map();
 const renderedText = [], tooltips = new Map();
 function element() {
   let id;
   return new Proxy({}, {get(_, key, el) {
     if (key === "when") return (yes, fn) => yes ? fn(el) : el;
     if (key === "id") return name => {id = name; return el;};
+    if (key === "on_size_change") return fn => {sizes.set(id,fn);return el;};
     if (key === "child") return value => {if (typeof value==="string") renderedText.push(value); return el;};
     if (key === "tooltip") return value => {tooltips.set(id,value); return el;};
     if (key === "on_click") return fn => {buttons.set(id, fn); return el;};
@@ -28,7 +30,7 @@ const modules = ["ui","orchestra","question","workspace","dispatch","pages","mai
   readFileSync(new URL("../extension/mods/fg-studio/"+name+".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,""));
 modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
-modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {composer,message}})());";
+modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {initComposer,chat,composer,message}})());";
 modules[8] = "Object.assign(this, (()=>{" + modules[8] + "\nreturn {parseSchedule,initTimers,offerTimer,openTimers,refreshTimers,timers}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
@@ -228,7 +230,7 @@ composerDesk.data.models=[...effBand.data.models,
   {backend:"agy",route:"agy:neon-high",title:"AGY · Neon",choices:[{route:"agy:neon-high",effort:"high"}]}];
 function checkPicker(name,effort){
   renderedText.length=0;buttons.clear();tooltips.clear();
-  ctx.composer(composerDesk,composerDesk.detail?"reply":"start");
+  ctx.composer(composerDesk);
   assert(renderedText.join("").includes(name+"·"+effort),renderedText.join(" "));
   assert(buttons.has("fg-pick-model"));
 }
@@ -254,11 +256,135 @@ assert(renderedText.includes("GPT-6.3 Astra · 极高"));
 console.log("Verified composer model, effort switching, narrow replies, stale and provider-specific routes.");
 
 function editable(){
-  let text="";
-  return {on(){},focus(){},set_value(v){text=v;},value(){return text;}};
+  let text="",range={start:0,end:0};
+  const handlers={};
+  return {
+    on(key,fn){handlers[key]=fn;},focus(){},
+    set_value(v){text=v;range={start:v.length,end:v.length};},value(){return text;},
+    selected_range(){return range;},set_selected_range(r){range=r;},
+    replace(s){
+      text=text.slice(0,range.start)+s+text.slice(range.end);
+      const pos=range.start+s.length;
+      range={start:pos,end:pos};
+      handlers.change?.({},cx);
+    },
+    enter(shift=false){
+      if(shift||!this.nativeSubmit)this.replace("\n");
+      handlers.submit?.({shift},cx);
+    }
+  };
 }
 ctx.TextareaState=ctx.InputState={new:editable};
 ctx.notify=()=>{};
+ctx.props=()=>({folder:"/demo",source:"codex"});
+ctx.shared=()=>null;
+ctx.checking=()=>true;
+ctx.ScrollHandle={new:()=>({})};
+const keyboard=new ctx.Studio();
+keyboard.init({},cx);
+keyboard.data={data:"/fake",nonce:"submit",items:[],models:[]};
+const submissions=[];
+keyboard.bridge=async op=>{
+  if(op==="schedules")return {items:[]};
+  submissions.push(request);
+  return {run:"example"};
+};
+const input=keyboard.input;
+input.enter();
+assert.equal(input.value(),"");
+input.replace("第一行");
+input.enter(true);
+input.replace("粘贴\n第三行🪴结尾");
+const draft=input.value();
+assert.equal(draft,"第一行\n粘贴\n第三行🪴结尾");
+assert.equal(submissions.length,0);
+input.set_selected_range({start:draft.length-2,end:draft.length-2});
+input.enter();
+input.enter();
+await pending;
+assert.equal(submissions.length,1);
+assert.equal(submissions[0].action,"start");
+assert.equal(submissions[0].text,draft);
+assert.equal(input.value(),"");
+keyboard.detail={id:"example",token:"rev",stage:"complete",mode:"ask",route:baseModel,messages:[]};
+for(const [mode,stage,action] of [["ask","complete","reply"],["team","complete","follow"],["team","confirm","feedback"]]){
+  keyboard.mode=mode;
+  keyboard.detail.stage=stage;
+  input.set_value("继续");
+  input.enter();
+  await pending;
+  assert.equal(submissions.at(-1).action,action);
+  assert.equal(submissions.at(-1).id,"example");
+}
+keyboard.detail.stage="input";
+input.set_value("未发草稿");
+input.enter();
+keyboard.detail.stage="complete";
+keyboard.mode="ask";
+keyboard.loading=true;
+input.set_value("未发草稿");
+input.enter();
+assert.equal(input.value(),"未发草稿");
+keyboard.loading=false;
+input.set_value("每半小时检查进度");
+input.enter();
+await pending;
+assert.equal(keyboard.page,"timers");
+assert.equal(keyboard.timerFields.text.value(),"检查进度");
+assert.equal(input.value(),"每半小时检查进度");
+assert.equal(submissions.length,4);
+const native=editable();
+native.set_submit_on_enter=v=>native.nativeSubmit=v;
+ctx.initComposer({input:native,page:"chat",data:{},busy:()=>false,request:()=>submissions.push(native.value())});
+native.set_value("保留\n\n正文");
+native.set_selected_range({start:4,end:4});
+native.enter();
+assert.equal(submissions.at(-1),"保留\n\n正文");
+console.log("Verified Enter, Shift+Enter, multiline paste, pending sends, feedback and schedule previews.");
+
+const reader=new ctx.Studio();
+reader.init({},cx);
+let y=0,height=0,viewport=360,token="a";
+const jumps=[];
+reader.scroll={
+  offset:()=>({y}),viewport_size:()=>({height:viewport}),content_size:()=>({height}),
+  scroll_to_item(i){jumps.push(i);}
+};
+reader.bridge=async (_op,id)=>({folder:"/demo",items:[],job:{},models:[],
+  detail:{id,token,stage:"complete",mode:"ask",route:baseModel,
+    messages:[{role:"user",text:"问题"},oldReply,{...oldReply,text:"long\n".repeat(300)}]}});
+reader.load("first",cx,true);
+await pending;
+assert(!reader.error,reader.error);
+assert.deepEqual(jumps,[1]);
+ctx.chat(reader);
+height=7000;y=height-viewport;
+sizes.get("thread-body")({},cx);
+height+=300; // Markdown expanded after layout.
+sizes.get("thread-body")({},cx);
+assert.deepEqual(jumps,[1,1]);
+y=height-viewport;
+viewport-=40;
+sizes.get("thread")({},cx);
+assert.deepEqual(jumps,[1,1,1]);
+y=250;token="b";
+reader.load("first",cx);
+await pending;
+height+=400;
+sizes.get("thread-body")({},cx);
+assert.equal(jumps.length,3,"sync must not pull a reader away from history");
+reader.open("first",cx);
+await pending;
+assert.equal(jumps.length,4,"reselecting the same conversation must jump");
+height+=100;
+sizes.get("thread-body")({},cx);
+assert.equal(jumps.length,4);
+reader.open("other",cx);
+await pending;
+assert.equal(jumps.length,5);
+assert.equal(reader.detail.id,"other");
+console.log("Verified opening, reselecting, late layout, changing viewport and preserving a reader's position.");
+
 const parse=(s)=>JSON.parse(JSON.stringify(ctx.parseSchedule(s,new Date(2026,11,31,8,0))));
 assert.deepEqual(parse("每天早上八点，检查进度"),{kind:"daily",time:"08:00",text:"检查进度"});
 assert.deepEqual(parse("以后每周日晚上八点半 整理报告"),{kind:"weekly",time:"20:30",day:6,text:"整理报告"});
@@ -362,7 +488,7 @@ timer.go("chat",cx);
 timer.input.set_value("检查实验进展");
 timer.extras=true;
 buttons.clear();
-ctx.composer(timer,"reply");
+ctx.composer(timer);
 buttons.get("fg-schedule")({},cx);
 await pending;
 assert.equal(timer.page,"timers");

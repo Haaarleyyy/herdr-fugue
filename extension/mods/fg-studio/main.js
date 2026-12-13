@@ -1,13 +1,13 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, TextareaState, ScrollHandle } from "gpui-base";
 import { appHome, theme, checking, exec, focused, panes, props, readTextFile, writeTextFile, nextCommand, notify, pickFiles, run, shared, setShared } from "herdr";
-import { button, line, leaf, gap, glyph, MODES, PHASE, ROLES, LEADS } from "./ui.js";
+import { button, line, leaf, gap, glyph, MODES, PHASE, ROLES, LEADS, showLatest } from "./ui.js";
 import { modes, models, history, references, conversationMenu } from "./pages.js";
 import { toggleActivity } from "./activity.js";
 import { answerText } from "./question.js";
 import { binChanged, background, publish, restore, draftKey, unsent } from "./workspace.js";
 import { initTimers, timers, offerTimer, openTimers, refreshTimers } from "./schedules.js";
-import { chat } from "./chat.js";
+import { chat, initComposer } from "./chat.js";
 import { cloneOrchestra } from "./orchestra.js";
 
 const FLOW=appHome()+"/data/fg-studio/engine/flow";
@@ -34,6 +34,7 @@ export default class Studio extends View {
     this.agents={};this.parallel=null;this.refs=[];
     this.blank="";this.drafts={}; this.files=[]; this.job={}; this.epoch=0;
     this.input=TextareaState.new({placeholder:"描述任务或提出问题…",rows:3});
+    initComposer(this);
     this.binStamp=shared("fg-studio.binChange")?.stamp;
     this.input.on("change",(_e,c)=>{
       if(this.hideBlank&&this.hideBlank===this.blank&&this.input.value()){
@@ -287,7 +288,9 @@ export default class Studio extends View {
         this.error=info.warning||((info.detail&&this.job.run===info.detail.id)||(!info.detail&&!this.job.run)?this.job.error||"":"");
         this.publish();
         if(target?.fresh&&!this.detail&&this.page==="chat")this.input.focus();
-        if(this.detail&&this.page==='chat'&&(changed||was!==this.detail.token))this.scroll.scroll_to_item(Math.max(0,this.detail.messages.length-1));
+        // Explicit navigation includes clicking the already selected chat.
+        // A background sync alone should never reset a reader's position.
+        if(this.detail&&this.page==="chat"&&(changed||target?.id||target?.sent))showLatest(this);
       } catch(e) {
         if(this.epoch===epoch){
           this.error=String(e.message||e);
@@ -457,7 +460,7 @@ export default class Studio extends View {
           if(sends){this.input.set_value("");this.files=[];this.pendingText=req.text;}
           this.dispatch=null;this.parallel=null;this.refs=[];
           this.publish();
-          if(result.run&&this.data.jobPath)this.load(result.run,ctx);
+          if(result.run&&this.data.jobPath)this.load(result.run,ctx,false,{sent:sends});
         }
       } catch(e) {this.error=String(e.message||e);}
       finally {this.pending=false;ctx.notify();}

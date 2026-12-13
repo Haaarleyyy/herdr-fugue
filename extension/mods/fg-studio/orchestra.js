@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input, Textarea, TextView } from "gpui-base";
 import { theme, notify } from "herdr";
 import { taskActivity, activityPanel } from "./activity.js";
 import { questionPanel } from "./question.js";
-import { AGENTS, PHASE, button, caption, effortLabel, elapsed, gap, glyph, line, provider, scroll, stamp } from "./ui.js";
+import { AGENTS, PHASE, button, caption, effortLabel, elapsed, gap, glyph, line, provider, threadView, stamp } from "./ui.js";
 
 const WORKER_STATES = {
   pending: "待派发",
@@ -263,15 +263,13 @@ export function orchestraBoard(d, composerFn, progressFn) {
     ? progressFn(d)
     : waiting
       ? questionPanel(d)
-      : status === "confirm"
-        ? composerFn(d, "feedback")
-        : status === "complete"
-          ? composerFn(d, "follow")
-          : h_flex().gap(6).h(45).items_center().flex_none()
-              .child(line(PHASE[status] || "任务已中断", 13, t.muted))
-              .child(gap())
-              .when(!done, el => el.child(button("orch-resume", "继续任务", "chevron-right", c => d.request("resume", c), { strong: true, off: d.pending || d.busy() || d.loading })))
-              .when(done, el => el.child(button("orch-new", "新对话", "square-pen", c => d.newChat(c), { strong: true })));
+      : status === "confirm" || status === "complete"
+        ? composerFn(d)
+        : h_flex().gap(6).h(45).items_center().flex_none()
+            .child(line(PHASE[status] || "任务已中断", 13, t.muted))
+            .child(gap())
+            .when(!done, el => el.child(button("orch-resume", "继续任务", "chevron-right", c => d.request("resume", c), { strong: true, off: d.pending || d.busy() || d.loading })))
+            .when(done, el => el.child(button("orch-new", "新对话", "square-pen", c => d.newChat(c), { strong: true })));
 
   return v_flex().flex_1().min_h(0).w_full().items_center().px(d.w < 480 ? 12 : 24).pb(14)
     .when(Boolean(v.parent), e => e.child(h_flex().w_full().max_w(790).items_center().flex_none()
@@ -288,7 +286,7 @@ export function orchestraBoard(d, composerFn, progressFn) {
       .child(gap())
       .when(live, e => e.child(glyph("spinner", 13, t.accent).spin(940)))
       .child(line(live ? (PHASE[d.job.stage] || "运行中") : (PHASE[status] || status), 12, t.muted)))
-    .child(scroll("orch-board-" + v.id).w_full().max_w(790).gap(14).py(10)
+    .child(threadView(d, "orch-board-" + v.id, v_flex().gap(14).pt(10)
       .child(para(v.task || v.messages?.[0]?.text || "", t.foreground).p(12).rounded(12).bg(t.chrome).flex_none())
       .when(rounds.length > 0, e => e.child(v_flex().w_full().flex_none().rounded(14).border_1().border_color(t.border).p(12).gap(10)
         .child(h_flex().items_center().gap(7).flex_wrap()
@@ -367,7 +365,7 @@ export function orchestraBoard(d, composerFn, progressFn) {
             .child(gap())
             .child(button("orch-copy-aud-" + ai, "", "copy", c => { c.write_to_clipboard(a.summary); notify({ title: "已复制终审报告", timeout: 1300 }); }, { h: 25, tip: "复制终审意见" })))
           .child(md(v.id + "-audit-" + ai, a.summary));
-      })))
+      })), 10))
     .child(v_flex().flex_none().w_full().max_w(790).pt(6)
       .when(!d.job.queued && (!waiting || d.h > 570), el => el.child(activityPanel(d)))
       .child(foot));

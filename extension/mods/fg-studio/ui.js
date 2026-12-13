@@ -48,6 +48,32 @@ export function button(id,label,icon,fn,opts={}) {
 export const gap = () => div().flex_1().min_w(0);
 export const box = () => v_flex().border_1().border_color(theme().border).rounded(14).p(6).flex_none();
 export const scroll = (id) => v_flex().id(id).flex_1().min_h(0).overflow_y_scrollbar().mode("hover");
+// ScrollHandle reveals a direct child, not necessarily the end of a long
+// Markdown reply. Keep a small, stable last child below the entire conversation.
+export function showLatest(d) {
+  // Reopening the same chat need not cause another size event.
+  d.threadEnd=Math.max(0,d.scroll.content_size().height-d.scroll.viewport_size().height);
+  d.scroll.scroll_to_item(1);
+}
+export function threadView(d,id,body,padding,width=790) {
+  const run=d.detail?.id,folder=d.folder;
+  const layout=(_size,c)=>{
+    if(d.page!=="chat"||run!==d.detail?.id||folder!==d.folder)return;
+    const handle=d.scroll, height=handle.viewport_size().height;
+    if(!height)return;
+    const previous=d.threadEnd??0, y=handle.offset().y;
+    d.threadEnd=Math.max(0,handle.content_size().height-height);
+    // Markdown and the composer can resize after the first layout. Follow
+    // growth only if the user was still at the previous bottom.
+    if(y>=previous-2&&y<d.threadEnd-1){
+      handle.scroll_to_item(1);
+      c.notify();
+    }
+  };
+  return scroll(id).w_full().max_w(width).track_scroll(d.scroll).on_size_change(layout)
+    .child(body.id(id+"-body").w_full().min_w(0).flex_none().on_size_change(layout))
+    .child(div().h(padding).w_full().flex_none());
+}
 export const elapsed = at => {
   const n=Math.max(0,Math.floor(Date.now()/1000)-at);
   return n<60?n+" 秒":n<3600?Math.floor(n/60)+" 分 "+(n%60)+" 秒":Math.floor(n/3600)+" 小时 "+Math.floor(n/60%60)+" 分";

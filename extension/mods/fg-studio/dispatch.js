@@ -2,7 +2,7 @@ import { taskActivity } from "./activity.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextView } from "gpui-base";
 import { theme, notify } from "herdr";
-import { AGENTS, LEADS, button, caption, gap, glyph, line, provider, scroll, elapsed } from "./ui.js";
+import { AGENTS, LEADS, button, caption, gap, glyph, line, provider, threadView, elapsed } from "./ui.js";
 
 const steps={planning:"正在分工",working:"子任务执行中",merging:"正在汇总",paused:"已暂停",done:"已汇总"};
 const states={pending:"待分工",running:"执行中",done:"已完成",stopped:"已停止",taken:"已接管",failed:"未完成"};
@@ -100,7 +100,7 @@ export function dispatchBoard(d) {
       .child(line(live?steps[b.phase]:done?"已汇总":"待继续",12,t.muted))
       .child(gap()).when(live&&d.w>440,e=>e.child(line(elapsed(d.job.at),12,t.dim)))
       .child(line(count+" / "+b.members.length+" 已完成",12,t.muted)))
-    .child(scroll("board-"+v.id).w_full().max_w(785).gap(12).py(8)
+    .child(threadView(d,"board-"+v.id,v_flex().gap(12).pt(8)
       .child(para(v.messages[0].text,t.foreground).p(12).rounded(12).bg(t.chrome).flex_none())
       .when(live&&!!b.activity?.rows?.length,e=>e.child(taskActivity(b.activity,false,live)))
       .when(!!b.outline,e=>e.child(md(v.id+"-plan",b.outline)))
@@ -113,7 +113,7 @@ export function dispatchBoard(d) {
           .child(provider((a.route||v.route).split(":")[0],16))
           .child(line((done&&i===summaries.length-1?"主控汇总":"历史汇总")+"  ·  第 "+(i+1)+" 轮",14).font_semibold())
           .child(gap()).child(button("copy-summary"+i,"","copy",c=>{c.write_to_clipboard(a.text);notify({title:"已复制汇总"});},{tip:"复制汇总"})))
-        .child(md(v.id+"-summary-"+i,a.text)))))
+        .child(md(v.id+"-summary-"+i,a.text)))),8,785))
     .child(h_flex().flex_none().w_full().max_w(785).items_center().flex_wrap().gap(6).pt(9)
       .child(line("只读调度",12,t.dim)).child(gap())
       .when(live,e=>e.child(button("stop","全部停止","stop",c=>d.request("stop",c),{off:busy||d.stopping,border:true})))
