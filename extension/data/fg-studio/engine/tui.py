@@ -501,12 +501,14 @@ class _RawMode:
 EFFORT_BARS: dict[str, tuple[str, str]] = {
     "": ("────", "默认"),
     "none": ("────", "None"),
+    "minimal": ("▁───", "Min"),
     "low": ("▂───", "Low"),
     "medium": ("▂▄──", "Med"),
     "high": ("▂▄▆─", "High"),
     "xhigh": ("▂▄▆█", "XHigh"),
     "max": ("████", "Max"),
     "ultra": ("████", "Ultra"),
+    "persistent": ("████", "持续"),
 }
 
 

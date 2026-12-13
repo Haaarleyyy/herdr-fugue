@@ -132,4 +132,30 @@ await pending;
 assert.equal(request.action,"allow_once");
 assert.equal(request.questionId,"question");
 assert.equal(request.token,"revision");
-console.log("Verified Orchestra configuration, mode switching and per-question consent.");
+
+// Verify Codex max / ultra / persistent reasoning effort buttons in Orchestra model selector.
+const effBand=studio(["codex"]);
+effBand.data.models=[{
+  backend:"codex",
+  route:"codex:gpt-6.3-astra",
+  title:"Codex · GPT-6.3 Astra",
+  choices:["","low","medium","high","xhigh","max","ultra","persistent"].map(effort=>({
+    effort,
+    route:effort?"codex:gpt-6.3-astra@"+effort:"codex:gpt-6.3-astra"
+  }))
+}];
+effBand.data.orchestra={
+  plan_lead:"codex:gpt-6.3-astra",plan_critics:["codex:gpt-6.3-astra"],plan_debate_rounds:2,
+  lead:"codex:gpt-6.3-astra",
+  workers:[{id:"backend",name:"后端实现",route:"codex:gpt-6.3-astra",writable:true}],
+  review:"codex:gpt-6.3-astra",fallback:"codex:gpt-6.3-astra",plan_gate:true
+};
+effBand.orchOpen={};
+effBand.pickAgent("orchestra",cx);
+click(effBand,"orch-lead");
+draw(effBand);
+assert(buttons.has("fg-eff5")&&buttons.has("fg-eff6")&&buttons.has("fg-eff7"));
+click(effBand,"eff7");
+click(effBand,"select");
+assert.equal(effBand.orchestra.lead,"codex:gpt-6.3-astra@persistent");
+console.log("Verified Orchestra configuration, mode switching, Codex efforts and per-question consent.");
