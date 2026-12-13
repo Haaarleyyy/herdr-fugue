@@ -31,7 +31,7 @@ const modules = ["ui","orchestra","question","workspace","dispatch","pages","mai
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,""));
 modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
 modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {initComposer,chat,composer,message,prepareTranscript,measureTranscript}})());";
-modules[8] = "Object.assign(this, (()=>{" + modules[8] + "\nreturn {parseSchedule,initTimers,offerTimer,openTimers,refreshTimers,timers,timerReview,timerBar}})());";
+modules[8] = "Object.assign(this, (()=>{" + modules[8] + "\nreturn {parseSchedule,initTimers,offerTimer,openTimers,refreshTimers,timers,timerReview,timerBar,proposalCard}})());";
 modules[9] = "Object.assign(this, (()=>{" + modules[9] + "\nreturn {activityPanel,toggleActivity}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
@@ -588,7 +588,7 @@ thread.bridge=async op=>{
   if(request.op==="resume")plans[0].state="active";
   if(request.op==="edit")plans[0].rule=request.rule;
   if(request.op==="delete")plans=[];
-  return {items:plans};
+  return {items:plans,choice:request.proposalToken?{op:request.op,token:request.proposalToken,id:plans[0]?.id}:null};
 };
 function chatButton(id){
   buttons.clear();
@@ -636,12 +636,64 @@ timerClick(thread,"timer-thread");
 assert.equal(thread.timerForm.thread,"chat-example");
 timerClick(thread,"timer-cancel");
 assert.equal(thread.input.value(),instruction);
-thread.input.set_value("");
-thread.detail.messages=[{role:"ask",proposal:"每隔60分钟检查实验日志"}];
-chatButton("timer-proposal");
+thread.input.set_value("保存中的用户草稿");
+thread.detail.token="proposal-1";
+const suggestion={role:"ask",route:thread.route,proposal:"每隔60分钟检查实验日志"};
+thread.detail.messages=[suggestion];
+function drawProposal(){
+  buttons.clear();renderedText.length=0;
+  ctx.message(thread,suggestion,0);
+}
+function chooseProposal(action){
+  drawProposal();
+  assert(buttons.has("fg-proposal-"+action),action);
+  buttons.get("fg-proposal-"+action)({},cx);
+}
+chooseProposal("adjust");
 assert.equal(thread.timerForm.thread,"chat-example");
 assert.equal(thread.timerForm.task.text,"检查实验日志");
 assert.equal(changes.length,5);
+timerClick(thread,"timer-cancel");
+assert.equal(thread.input.value(),"保存中的用户草稿");
+chooseProposal("apply");
+await pending;
+assert.equal(request.op,"create");
+assert.equal(request.proposalToken,"proposal-1");
+assert.equal(request.task.text,"检查实验日志");
+assert.equal(request.rule.minutes,60);
+assert.equal(thread.input.value(),"保存中的用户草稿");
+drawProposal();
+assert(!buttons.has("fg-proposal-apply"));
+assert(renderedText.includes("已创建计划"));
+thread.detail.timerChoice=null;
+thread.detail.token="proposal-2";
+suggestion.proposal="取消原来的半小时巡检任务，改为每隔60分钟检查一次服务器上的实验进度。";
+thread.detail.timers=[];
+drawProposal();
+assert(renderedText.includes("仅新建计划"));
+assert(renderedText.some(s=>s.includes("不会关闭外部巡检")));
+thread.detail.timers=plans;
+drawProposal();
+assert(!buttons.has("fg-proposal-apply")); // existing plan is hourly, not half-hourly
+plans[0].rule.minutes=30;
+chooseProposal("apply");
+await pending;
+assert.equal(request.op,"edit");
+assert.equal(request.rule.minutes,60);
+assert.equal(request.id,"t1");
+assert.equal(request.text,"检查一次服务器上的实验进度");
+thread.detail.timerChoice=null;
+thread.detail.token="proposal-3";
+chooseProposal("dismiss");
+await pending;
+assert.equal(request.op,"dismiss");
+assert.equal(thread.input.value(),"保存中的用户草稿");
+thread.input.set_value("把原来的定时任务删了 然后给我加一个定时任务，每隔一个小时查看一下我的实验进度。");
+thread.input.enter();
+assert.equal(thread.timerForm.op,"edit");
+assert.equal(thread.timerForm.edit,"t1");
+assert.equal(thread.timerFields.minutes.value(),"60");
+assert.equal(thread.timerFields.text.value(),"查看一下我的实验进度");
 chatButton("timer-cancel");
 thread.mode="edit";
 thread.input.set_value(instruction);

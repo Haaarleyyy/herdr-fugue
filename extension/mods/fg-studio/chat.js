@@ -2,7 +2,7 @@ import { roster, dispatchBoard } from "./dispatch.js";
 import { orchestraRoster, orchestraBoard } from "./orchestra.js";
 import { questionPanel } from "./question.js";
 import { activityPanel } from "./activity.js";
-import { timerReview, timerBar } from "./schedules.js";
+import { timerReview, timerBar, proposalCard } from "./schedules.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, Textarea } from "gpui-base";
 import { theme, run, notify } from "herdr";
@@ -30,13 +30,14 @@ function message(d,m,i) {
       .when(!!m.scheduledAt,e=>e.child(line("定时执行 · "+stamp(m.scheduledAt),11.5,t.accent)))
       .child(div().text_size(14).line_height("22px").child(m.text)));
   const n=d.detail.messages.slice(0,i+1).filter(x=>x.role==="plan").length;
-  const role=(ROLES[m.role]||"回复")+(m.role==="plan"?"  ·  第 "+n+" 版":"");
+  const role=m.proposal?"定时任务建议":(ROLES[m.role]||"回复")+(m.role==="plan"?"  ·  第 "+n+" 版":"");
   const tag=({approved:"已确认",automatic:"自动实施",feedback:"已修订",cancelled:"已取消"})[m.decision];
   return v_flex().flex_none().w_full().gap(8)
     .child(h_flex().h(25).flex_none().items_center().gap(7).child(provider(m.route.split(":")[0],17))
       .child(line(modelCaption(d.data,m.route),13).font_semibold().tooltip(m.route)).child(line(role,12,t.dim))
       .when(!!tag,el=>el.child(line(tag,11,t.dim))).child(gap()).child(copy))
-    .child(TextView.markdown("msg-"+d.detail.id+"-"+i,m.text).raw_html(false).selectable(true).w_full().text_size(14));
+    .child(m.proposal&&i===d.detail.messages.length-1&&d.detail.stage==="complete"
+      ?proposalCard(d,m):TextView.markdown("msg-"+d.detail.id+"-"+i,m.proposal||m.text).raw_html(false).selectable(true).w_full().text_size(14));
 }
 function progress(d) {
   const t=theme(), j=d.job;
@@ -121,7 +122,7 @@ function composer(d) {
   const solo=!!d.detail&&!team&&!orch&&action==="reply";
   const send=feedback?"发送意见":["follow","reply"].includes(action)?"继续对话":"发送任务";
   return v_flex().flex_none().w_full().gap(6)
-    .when(action==="reply"&&!!(d.detail?.timers?.length||d.detail?.messages.at(-1)?.proposal),el=>el.child(timerBar(d)))
+    .when(action==="reply"&&!!d.detail?.timers?.length,el=>el.child(timerBar(d)))
     .when(feedback,el=>el.child(gate(d)))
     .when((team||orch)&&!feedback&&(!!d.refs?.length||handoff),el=>el.child(h_flex().flex_wrap().gap(5).items_center()
       .when(handoff,x=>x.child(line("将当前对话交给协作",12,t.muted).pl(7)))

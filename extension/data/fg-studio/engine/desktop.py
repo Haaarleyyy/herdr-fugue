@@ -302,6 +302,7 @@ class Workspace:
             try:
                 result["detail"] = self.detail(run, hidden)
                 result["detail"]["timers"] = schedules.chat_plans(self, run)
+                result["detail"]["timerChoice"] = schedules.proposal_choice(self, result["detail"])
             except (OSError, ValueError, AttributeError, KeyError, TypeError):
                 notices.append("上次对话已移动或无法读取，可以新建对话或选择其他记录。")
         if full:
@@ -779,6 +780,9 @@ class Worker:
                       + questions.RULES + questions.WRITE_RULES + grant)
         if self.job.get("schedule"):
             rule += "这是赋格定时触发的一次执行，结合最新对话汇报本次进展，不另设计划，不沿用历史授权。"
+            if scheduled_reply and mode == "ask" and req.get("stopOnCompletion"):
+                statuses.append("finished")
+                output += "仅当可靠数据明确表明用户所监测的整个任务已结束时，改用 status=finished 并汇报最终结果，结束后续巡检。单个阶段结束、暂时无更新、数据过期或无法访问均用 ready。"
         elif req["action"] in ("start", "reply", "follow") and not req.get("batch"):
             # Let the model normalize free-form requests that the fast local
             # parser missed. The only effect is a user-reviewable proposal.
@@ -811,6 +815,8 @@ class Worker:
                 # selected provider or enable editing on their next message.
                 state.update(mode=previous_mode, route=previous_route)
         write(file, state)
+        if result["status"] == "finished":
+            self.job["scheduleComplete"] = True
 
     def run(self):
         req, ws = self.req, self.ws

@@ -187,6 +187,62 @@ class ScheduleTest(unittest.TestCase):
         self.assertFalse(self.file.exists())
         timer_agent.ensure.assert_not_called()
 
+    def test_proposal_choice_is_durable_and_scoped(self):
+        run,path = self.transcript()
+        state = read(path)
+        state["messages"][-1]["proposal"] = "每小时检查实验进度"
+        write(path,state)
+        token = self.ws.detail(run)["token"]
+        with self.assertRaisesRegex(ValueError,"更新"):
+            self.create(thread=run,proposalToken="old")
+        self.assertFalse(self.file.exists())
+        with self.assertRaisesRegex(ValueError,"允许"):
+            self.create(dict(self.task,mode="edit"),thread=run,proposalToken=token)
+        self.assertIsNone(self.ws.snapshot(run,False)["detail"]["timerChoice"])
+        item=self.create(thread=run,proposalToken=token)
+        choice=self.ws.snapshot(run,False)["detail"]["timerChoice"]
+        self.assertEqual(choice,dict(op="create",token=token,id=item["id"]))
+        with self.assertRaisesRegex(ValueError,"已处理"):
+            self.change("dismiss",thread=run,proposalToken=token)
+        self.assertEqual(read(path),state)
+        state["messages"][-1]["proposal"]="改成每两小时一次"
+        write(path,state)
+        self.assertIsNone(self.ws.snapshot(run,False)["detail"]["timerChoice"])
+        self.change("dismiss",thread=run,proposalToken=self.ws.detail(run)["token"])
+        self.assertEqual(self.ws.snapshot(run,False)["detail"]["timerChoice"]["op"],"dismiss")
+        self.assertEqual(self.change("list")[0]["rule"],self.rule)
+
+    def test_deadline_skips_missed_occurrences_and_prevents_manual_runs(self):
+        run,_=self.transcript()
+        with self.assertRaisesRegex(ValueError,"截止时间"):
+            self.create(thread=run,until=self.now+60)
+        item=self.create(thread=run,until=self.now+121)
+        self.tick(200)
+        self.assertFalse(self.workers)
+        self.assertEqual(self.change("list")[0]["state"],"finished")
+        self.now+=200
+        with self.assertRaisesRegex(ValueError,"截止时间"):
+            self.change("run",id=item["id"])
+
+    def test_early_finish_is_only_available_to_opted_in_readonly_checks(self):
+        run,_=self.transcript()
+        with self.assertRaisesRegex(ValueError,"只读"):
+            self.create(dict(self.task,mode="edit"),thread=run,allowWrite=True,stopOnCompletion=True)
+        self.create(thread=run,stopOnCompletion=True,until=self.now+600)
+        (self.project/"scenario.json").write_text(json.dumps([["codex","default","ready","同步延迟"],
+                                                              ["codex","default","finished","实验已结束"]]))
+        self.tick(60)
+        self.wait()
+        self.assertEqual(self.change("list")[0]["state"],"active")
+        self.tick(120)
+        self.wait()
+        self.tick(180)
+        self.assertFalse(self.workers)
+        row=self.change("list")[0]
+        self.assertEqual(row["state"],"finished")
+        self.assertIsNone(row["next"])
+        self.assertEqual(self.ws.detail(run)["messages"][-1]["text"],"实验已结束")
+
     def test_real_tick_and_coalescing(self):
         item = self.create()
         self.tick(59)

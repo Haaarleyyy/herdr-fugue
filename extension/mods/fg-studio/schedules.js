@@ -54,12 +54,26 @@ function control(raw){
   const text=instruction(raw).replace(/[。！!]+$/,"").trim();
   const m=text.match(/^(暂停|停止|恢复|继续|取消|删除|查看|列出)(?:一下)?(?:当前对话的|本对话的|这个|这条|刚才的)?定时(?:任务|计划|提醒)$/);
   if(m)return {op:({暂停:"pause",停止:"pause",恢复:"resume",继续:"resume",取消:"delete",删除:"delete",查看:"list",列出:"list"})[m[1]]};
+  // A replacement is one edit, so a failed validation never deletes a plan.
+  const replace=text.match(/^(?:(?:先)?(?:取消|删除|删掉|停掉)(?:原来的|原有的|之前的|旧的|这个)?(?:每)?(半小时|30分钟|一小时|60分钟)?(?:定时|巡检)(?:任务|计划|提醒)?|(?:先)?(?:把|将)(?:原来的|之前的|旧的|这个)?(?:定时|巡检)任务(?:删了|删掉|删除|取消))[\s，,。]*(?:然后|再)?\s*(?:改为|改成|换成)?\s*(.+)$/);
   const edit=text.match(/^(?:把|将)?(?:当前对话的|本对话的|这个|这条|刚才的)?(?:定时(?:任务|计划|提醒)|巡检频率)?(?:调整|修改|改)(?:为|成|到)\s*(.+)$/);
-  if(edit){
-    const rule=parseSchedule(edit[1]);
-    if(rule&&/^(?:一次|执行一次|运行一次|检查一次)?$/.test(rule.text))return {op:"edit",rule};
+  if(edit||replace){
+    const rule=parseSchedule(replace?replace[2]:edit[1]);
+    if(rule){
+      const task=/^(?:一次|执行一次|运行一次|检查一次)?$/.test(rule.text)?"":rule.text;
+      const old=replace?.[1];
+      return {op:"edit",rule,task,minutes:old?(/^(半|30)/.test(old)?30:60):null};
+    }
   }
   return null;
+}
+
+function target(items,cmd){
+  if(items.length!==1||cmd.op==="list")return null;
+  const item=items[0];
+  if(cmd.minutes&&(item.rule.kind!=="interval"||item.rule.minutes!==cmd.minutes))return null;
+  if(cmd.op==="resume"&&item.state!=="paused"||cmd.op==="pause"&&item.state!=="active")return null;
+  return item;
 }
 
 export function initTimers(d){
@@ -96,13 +110,22 @@ export function offerTimer(d,c,req,action,explicit){
   const thread=action==="reply"&&d.detail?.stage==="complete"&&!d.detail.dispatch?d.detail.id:"";
   const command=thread&&d.page==="chat"&&control(d.input.value());
   if(command){
-    const items=d.detail.timers||[],item=items[0],op=command.op;
-    if(op==="list"||items.length!==1||op==="resume"&&item.state!=="paused"||op==="pause"&&item.state!=="active"){
+    const items=d.detail.timers||[],item=target(items,command),op=command.op;
+    if(!item){
+      if(!items.length&&command.task){
+        form(d,{action:"start",mode:"ask",route:req.route,text:command.task},command.rule,"",action,"",thread);
+        review(d,"create");
+        d.timerForm.unmatched=true;
+        return true;
+      }
       openTimers(d,c,thread);
+      if(op!=="list")d.timerError=items.length>1?"当前对话有多个计划，请选择要操作的那一项。":
+        "本对话中没有匹配的计划。外部定时任务需要单独处理，未作任何更改。";
       return true;
     }
-    form(d,item.task,command.rule||item.rule,item.id,action,item.name,thread);
+    form(d,command.task?{...item.task,text:command.task}:item.task,command.rule||item.rule,item.id,action,item.name,thread);
     review(d,op);
+    d.timerForm.before=item;
     return true;
   }
   const parsed=parseSchedule(d.input.value());
@@ -148,13 +171,17 @@ export function refreshTimers(d,c){
 function change(d,c,op,props){
   if(d.pending||d.loading)return;
   const folder=d.folder,nonce=d.data.nonce,path=d.data.data,f=d.timerForm;
-  d.pending=true;d.timerEpoch++;d.timerError="";
+  d.pending=true;d.timerEpoch++;d.timerError="";d.proposalError="";
   c.spawn(async ctx=>{
     try{
       await writeTextFile(path+"/"+nonce+".json",JSON.stringify({action:"schedule",op,...props}),null);
       const result=await d.bridge("request",nonce,folder);
       if(d.folder!==folder)return;
       update(d,result);d.timerForm=null;d.timerConfirm="";
+      if(result.choice&&d.detail?.token===result.choice.token){
+        d.detail.timerChoice=result.choice;
+        if(d.page==="timers")d.go("chat",ctx);
+      }
       if(f?.original&&f.origin===d.detail?.id){
         if(d.input.value()===f.original&&JSON.stringify(d.files)===JSON.stringify(f.files)){
           d.input.set_value("");d.files=[];
@@ -165,7 +192,10 @@ function change(d,c,op,props){
       }
       if(op==="create"||op==="edit")notify({title:"定时任务已启用",body:"下次执行  "+when(result.items.find(i=>!props.id||i.id===props.id).next)});
       if(op==="run"){d.timerOpen=props.id;d.load(d.detail?.id||"",ctx);}
-    }catch(e){d.timerError=String(e.message||e).slice(0,350);}
+    }catch(e){
+      d.timerError=String(e.message||e).slice(0,350);
+      if(props.proposalToken)d.proposalError=props.proposalToken;
+    }
     finally{d.pending=false;ctx.notify();}
   });
 }
@@ -204,6 +234,7 @@ function saveForm(d,c){
   const f=d.timerForm,rule=formRule(d),name=d.timerFields.name.value().trim(),text=d.timerFields.text.value().trim();
   const props={rule,name,allowWrite:f.allowWrite};
   if(f.thread)props.thread=f.thread;
+  if(f.proposalToken)props.proposalToken=f.proposalToken;
   if(f.edit)change(d,c,"edit",{...props,id:f.edit,text});
   else change(d,c,"create",{...props,task:{...f.task,text}});
 }
@@ -221,11 +252,13 @@ const consent=(f)=>button("timer-consent","允许无人值守时修改项目文�
 export function timerReview(d){
   const t=theme(),f=d.timerForm,op=f.op,save=op==="create"||op==="edit";
   const need=save&&writes(f.task),busy=d.pending||d.loading||d.busy();
-  const label=({create:"确认创建",edit:"确认修改",pause:"确认暂停",resume:"确认恢复",delete:"确认删除"})[op];
+  const label=({create:f.unmatched?"仅新建计划":"确认创建",edit:"确认修改",pause:"确认暂停",resume:"确认恢复",delete:"确认删除"})[op];
   const submit=c=>save?saveForm(d,c):change(d,c,op,{thread:f.thread,id:f.edit});
   return panel().gap(6)
-    .child(row().child(line(ruleLabel(formRule(d))+"  ·  当前对话",14,t.accent).font_semibold())
+    .child(row().child(line((op==="edit"&&f.before?ruleLabel(f.before.rule)+" → ":"")+ruleLabel(formRule(d))+"  ·  当前对话",14,t.accent).font_semibold())
       .child(gap()).child(line(caption(d.data,f.task.route).split("@")[0]+" · "+effortLabel(d.data,f.task.route),12,t.muted).flex_initial().tooltip(f.task.route)))
+    .when(!!f.before,e=>e.child(note("当前计划 · "+f.before.name)))
+    .when(!!f.unmatched,e=>e.child(note("本对话没有旧计划。新建不会关闭外部巡检，请先核对，避免重复运行。","#B97717")))
     .child(line(f.task.text.replace(/\s+/g," "),13).tooltip(f.task.text))
     .child(note(op==="delete"?"仅删除计划，保留对话和已有结果。":op==="pause"?"暂停后不再触发，不影响已启动的运行。":
       "到点后在这里继续，使用最近的聊天记录和模型额度。"+(writes(f.task)?"可修改项目文件。":"只读检查。"),writes(f.task)?"#B97717":t.muted))
@@ -239,26 +272,74 @@ export function timerReview(d){
 }
 export function timerBar(d){
   const items=d.detail?.timers||[],first=items[0];
-  const proposal=d.detail?.messages.at(-1)?.proposal;
   const active=items.filter(i=>i.state==="active");
   const label=items.length>1?"本对话 "+items.length+" 个计划 · "+active.length+" 个已启用":
     first?ruleLabel(first.rule)+(first.next?" · 下次 "+when(first.next):" · 已暂停"):"";
   return row()
     .when(!!first,x=>x.child(button("thread-timers",label,"calendar",c=>openTimers(d,c,d.detail.id),
-      {h:26,color:active.length?theme().accent:theme().muted,tip:"管理当前对话的定时任务"})))
-    .when(!!proposal,x=>x.child(button("timer-proposal","核对计划","calendar",c=>{
-      d.input.set_value(proposal);
-      d.request("reply",c,parseSchedule(proposal)?"send":"schedule");
-    },{border:true,h:26,off:d.pending||d.loading||!!d.input.value()||!!d.files.length})));
+      {h:26,color:active.length?theme().accent:theme().muted,tip:"管理当前对话的定时任务"})));
+}
+
+// Proposals are independent of the composer. Never paste model text into a
+// user's draft or treat a button click as permission to send a chat message.
+export function proposalCard(d,m){
+  const t=theme(),v=d.detail,items=v.timers||[],decision=v.timerChoice;
+  if(decision){
+    const item=items.find(i=>i.id===decision.id);
+    const title=({dismiss:"已忽略建议，计划未变",delete:"已删除计划",pause:"已暂停计划",
+      resume:"已恢复计划",edit:"已修改计划",create:"已创建计划"})[decision.op];
+    return panel().gap(5)
+      .child(row().child(line(title,14,t.accent).font_semibold()).child(gap())
+        .when(!!item,x=>x.child(button("proposal-manage","管理计划","calendar",c=>openTimers(d,c,v.id),{border:true}))))
+      .when(!!item,x=>x.child(note(item.name+"  ·  "+ruleLabel(item.rule)+(item.next?"  ·  下次 "+when(item.next):"  ·  已暂停"),t.foreground))
+        .when(!!item.until,y=>y.child(note("截止 "+when(item.until)+(item.stopOnCompletion?"，任务完成后提前结束":"")))));
+  }
+  const cmd=control(m.proposal),item=cmd&&target(items,cmd);
+  const parsed=!cmd&&parseSchedule(m.proposal);
+  const createOnly=!items.length&&!!cmd?.task;
+  const op=createOnly?"create":cmd?.op||"create",rule=cmd?.rule||item?.rule||parsed;
+  const task=item?{...item.task,text:cmd.task||item.task.text}:
+    {action:"start",mode:"ask",route:m.route,text:cmd?.task||(parsed?parsed.text:m.proposal)};
+  const busy=d.pending||d.loading||d.job?.busy||!!d.timerForm;
+  const props={thread:v.id,proposalToken:v.token};
+  const save=op==="create"||op==="edit",unmatched=cmd&&!item&&!createOnly;
+  const ready=!unmatched&&!!rule&&!!task.text&&(!save||!writes(task));
+  const label=({create:createOnly?"仅新建计划":"确认创建",edit:"确认修改",pause:"确认暂停",resume:"确认恢复",delete:"确认删除"})[op];
+  const apply=(c,adjust)=>{
+    if(unmatched){openTimers(d,c,v.id);return;}
+    if(!save){change(d,c,op,{...props,id:item.id});return;}
+    form(d,task,rule||{},item?.id,"",item?.name,v.id);
+    d.timerForm.proposalToken=v.token;
+    d.timerForm.unmatched=createOnly;
+    if(adjust){d.timerThread=v.id;d.go("timers",c);}
+    else {saveForm(d,c);d.timerForm=null;}
+  };
+  const title=createOnly?"本对话没有旧计划，要单独新建吗？":unmatched?"请核对原计划":!rule?"请补充执行时间":
+    ({create:"要在当前对话创建定时任务吗？",edit:"要修改这项定时任务吗？",delete:"要删除这项定时任务吗？",
+      pause:"要暂停这项定时任务吗？",resume:"要恢复这项定时任务吗？"})[op];
+  return panel().gap(7)
+    .child(row().child(line(title,14.5).font_semibold()).child(gap()).child(line("待确认",12,t.accent)))
+    .when(!!item,x=>x.child(note("当前计划 · "+item.name)))
+    .when(!unmatched&&!!rule,x=>x.child(note((op==="edit"?ruleLabel(item.rule)+" → ":"")+ruleLabel(rule)+"  ·  "+MODES[task.mode]+"  ·  "+caption(d.data,task.route).split("@")[0]+" · "+effortLabel(d.data,task.route),t.accent)))
+    .child(note(unmatched?m.proposal:task.text,t.foreground))
+    .child(note(createOnly?"新建不会关闭外部巡检，请先核对，避免重复运行。":unmatched?(items.length>1?"当前对话有多个计划，请从列表中选择。":"没有匹配的对话计划。外部任务不会自动取消，当前未作更改。"):
+      op==="delete"?"保留已有聊天记录，仅停止未来的触发。":save?"确认后才会启用，结果回到本对话。不用重新发送消息。":"确认后才会生效。"))
+    .when(d.proposalError===v.token&&!!d.timerError,x=>x.child(note(d.timerError,"#CB603B")))
+    .child(row().child(button("proposal-dismiss","忽略建议",null,c=>change(d,c,"dismiss",props),{off:busy}))
+      .child(gap())
+      .when(unmatched||save,x=>x.child(button("proposal-adjust",unmatched?"查看计划":!rule?"设置时间":"调整",null,c=>apply(c,true),{border:true,off:busy})))
+      .when(ready,x=>x.child(button("proposal-apply",label,op==="delete"?null:"check",c=>apply(c,false),
+        {strong:op!=="delete",danger:op==="delete",off:busy}))));
 }
 function editor(d){
   const t=theme(),f=d.timerForm,k=f.kind,task=f.task,need=writes(task);
   const value=key=>d.timerFields[key].value().trim();
-  const thread=!f.edit&&d.detail?.stage==="complete"&&!d.detail.dispatch&&["ask","edit"].includes(d.detail.mode)
+  const thread=!f.proposalToken&&!f.edit&&d.detail?.stage==="complete"&&!d.detail.dispatch&&["ask","edit"].includes(d.detail.mode)
     &&["ask","edit"].includes(task.mode)&&!task.delegates&&!task.parallel&&d.detail.id;
   return panel()
     .child(line(f.edit?"编辑定时任务":f.action?"已识别时间，请核对任务":"新建定时任务",16).font_semibold())
     .child(note(describe(task),t.accent))
+    .when(!!f.unmatched,e=>e.child(note("仅新建计划，不会关闭外部巡检。","#B97717")))
     .when(!!f.canEdit,e=>e.child(button("timer-mode",need?"切换为只读问答":"切换为直接修改",null,()=>{
       f.allowWrite=false;task.mode=need?"ask":"edit";
     },{border:true})))
@@ -275,7 +356,7 @@ function editor(d){
     .child(note(f.thread?"在原对话继续，带入最近的聊天记录，不继承历史授权。":"每次新建独立对话，不自动带入聊天记录或历史授权。"))
     .child(note("使用所选客户端的额度。保存后启用 macOS 后台服务，退出 Herdr 后仍可执行。"))
     .when(need,e=>e.child(consent(f)))
-    .child(row().child(button("timer-cancel","取消",null,c=>{dismiss(d);if(f.original)d.go("chat",c);else refreshTimers(d,c);},{off:d.pending}))
+    .child(row().child(button("timer-cancel","取消",null,c=>{dismiss(d);if(f.original||f.proposalToken)d.go("chat",c);else refreshTimers(d,c);},{off:d.pending}))
       .when(!!f.action,e=>e.child(button("timer-message","只发送原消息",null,c=>sendPlain(d,c),{off:d.pending||d.loading})))
       .child(gap()).child(button("timer-save",f.edit?"修改并启用":"确认创建","check",c=>saveForm(d,c),{strong:true,off:d.pending||d.loading||!value("text")||need&&!f.allowWrite})));
 }
@@ -295,8 +376,9 @@ function timerCard(d,item){
   },{off:d.pending||d.loading,h:27,...opts});
   return panel()
     .child(row().child(line(item.name,15).font_semibold().flex_1().tooltip(item.name))
-      .child(line(active?"已启用":item.state==="paused"?"已暂停":"已触发",12,active?t.accent:t.dim)))
+      .child(line(active?"已启用":item.state==="paused"?"已暂停":"已结束",12,active?t.accent:t.dim)))
     .child(note(ruleLabel(item.rule)+(item.next?"   ·   下次 "+when(item.next):""),t.foreground))
+    .when(!!item.until,e=>e.child(note("截止 "+when(item.until)+(item.stopOnCompletion?"，任务完成后提前结束":""))))
     .child(note((item.thread?"原对话继续":"每次新建对话")+"  ·  "+describe(item.task)))
     .when(!!item.thread,e=>e.child(button("timer-origin-"+id,d.data.items.find(i=>i.id===item.thread)?.title.slice(0,24)||"打开原对话","comment",c=>d.open(item.thread,c),{h:25,color:t.accent,off:d.pending})))
     .when(expanded,e=>e.child(note(item.task.text,t.foreground)))

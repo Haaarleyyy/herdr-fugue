@@ -68,6 +68,7 @@ def _rows(path):
         isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("project"), str)
         and isinstance(r.get("history"), list) and isinstance(r.get("task"), dict)
         and (r.get("next") is None or type(r["next"]) is int)
+        and ("until" not in r or type(r["until"]) is int)
         for r in rows
     ):
         raise ValueError("定时任务记录损坏，已保留原文件")
@@ -156,6 +157,8 @@ def finish(ws, job, stage):
                 for event in row["history"]:
                     if event.get("key") == job["key"]:
                         event["outcome"] = dict(stage=stage, error=job.get("error", "")[:300])
+                        if row.get("stopOnCompletion") and job.get("scheduleComplete") and not job.get("error"):
+                            row.update(state="finished", next=None)
                         write(path, rows)
                         return
 
@@ -166,7 +169,8 @@ def chat_plans(ws, run):
         return []
     try:
         rows = _rows(_file(ws.data.parent, "schedules.json"))
-        return [{k: r[k] for k in ("id", "name", "rule", "state", "next", "thread", "task")}
+        return [{k: r[k] for k in ("id", "name", "rule", "state", "next", "thread", "task",
+                                   "until", "stopOnCompletion") if k in r}
                 for r in rows if r["project"] == str(ws.project) and r.get("thread") == run
                 and r["state"] != "finished"]
     except (OSError, ValueError, KeyError):
@@ -184,13 +188,20 @@ def _blocked(ws, row):
     return any(link["stage"] in ("running", "queued", "input", "paused", "confirm") for link in links)
 
 
+def _advance(row, now):
+    due = next_time(row["rule"], now, row["next"])
+    if due is None or ("until" in row and due >= row["until"]):
+        row.update(state="finished", next=None)
+    else:
+        row.update(state="active", next=due)
+
+
 def _submit(path, rows, row, ws, now, manual=False):
     """Claim this occurrence durably before spawning. Never replay after a crash."""
     due = row["next"]
     once = row["rule"]["kind"] == "once"
     if not manual or once or due is not None and due <= now:
-        row["next"] = next_time(row["rule"], now, due) if not once else None
-        row["state"] = "finished" if once else "active"
+        _advance(row, now)
     event = dict(at=now, runs=[], error="上次调度被中断，请检查对话记录", manual=manual)
     row["history"] = [event, *row["history"][:19]]
     row.pop("skipped", None)
@@ -199,7 +210,8 @@ def _submit(path, rows, row, ws, now, manual=False):
         task = deepcopy(row["task"])
         _validate(ws, task, row.get("allowWrite"), thread=row.get("thread"), preview=False)
         if "thread" in row:
-            task.update(action="reply", id=row["thread"], anchor=row["anchor"])
+            task.update(action="reply", id=row["thread"], anchor=row["anchor"],
+                        stopOnCompletion=row.get("stopOnCompletion", False))
         task["draft"] = row["id"]
         result = (ws.parallel if task["action"] == "parallel" else ws.launch)(task, schedule=row["id"])
         if "thread" in row:
@@ -220,7 +232,13 @@ def tick(store, workspace, now=None):
     with FileLock(_file(store, "schedules.lock")):
         rows = _rows(path)
         for row in rows:
-            if row.get("state") != "active" or row["next"] is None or row["next"] > now:
+            if row.get("state") != "active":
+                continue
+            if "until" in row and now >= row["until"]:
+                row.update(state="finished", next=None)
+                write(path, rows)
+                continue
+            if row["next"] is None or row["next"] > now:
                 continue
             try:
                 project = Path(row["project"])
@@ -231,7 +249,9 @@ def tick(store, workspace, now=None):
                     raise ValueError("项目所属的赋格配置目录已变化")
                 if _blocked(ws, row):
                     # Retry a one-off reminder on the next tick instead of losing it.
-                    row.update(skipped=now, next=next_time(row["rule"], now, row["next"]) or row["next"])
+                    row.update(skipped=now)
+                    if row["rule"]["kind"] != "once":
+                        _advance(row, now)
                     write(path, rows)
                     continue
                 _submit(path, rows, row, ws, now)
@@ -244,6 +264,10 @@ def tick(store, workspace, now=None):
 def _activate(ws, rows, row, now):
     task, rule = row["task"], row["rule"]
     due = next_time(rule, now)
+    if "until" in row and (type(row["until"]) is not int or due >= row["until"]):
+        raise ValueError("下次运行必须早于计划截止时间")
+    if row.get("stopOnCompletion") and (not row.get("thread") or task.get("mode") != "ask"):
+        raise ValueError("仅支持在只读对话中根据完成状态提前结束")
     if rule["kind"] != "interval":
         rule["time"] = rule["time"].zfill(5)
     anchor = _validate(ws, task, row.get("allowWrite"), thread=row.get("thread"))
@@ -258,6 +282,17 @@ def _activate(ws, rows, row, now):
     row.pop("skipped", None)
 
 
+def proposal_choice(ws, detail):
+    """Keep decisions separate from the immutable assistant message and draft."""
+    if not detail.get("messages") or not detail["messages"][-1].get("proposal"):
+        return None
+    path = _file(ws.state_file(detail["id"]).parent, "timer-choice.json")
+    choice = read(path, {})
+    if isinstance(choice, dict) and choice.get("token") == detail["token"]:
+        return choice
+    return None
+
+
 def change(ws, req, now=None):
     now = int(time.time()) if now is None else now
     store = ws.data.parent
@@ -266,16 +301,30 @@ def change(ws, req, now=None):
     with FileLock(_file(store, "schedules.lock")):
         rows = _rows(path)
         project = str(ws.project)
+        choice = None
+        if "proposalToken" in req or op == "dismiss":
+            thread = req.get("thread")
+            if op not in ("dismiss", "create", "edit", "delete", "pause", "resume") or not ws.scheduled_chat(thread, ws.jobs()):
+                raise ValueError("请在已完成的原对话中处理建议")
+            detail = ws.detail(thread)
+            if (req.get("proposalToken") != detail["token"] or not detail["messages"][-1].get("proposal")
+                    or proposal_choice(ws, detail)):
+                raise ValueError("这条建议已处理或对话已更新，请刷新")
+            choice = dict(token=detail["token"], op=op)
         if op == "create":
             row = dict(id=uuid4().hex, project=project, identity=_identity(ws.project),
                        name=req.get("name"), rule=req.get("rule"), task=req.get("task"),
                        allowWrite=req.get("allowWrite") is True, history=[])
             if req.get("thread") is not None:
                 row["thread"] = req["thread"]
+            if "until" in req:
+                row["until"] = req["until"]
+            if req.get("stopOnCompletion") is True:
+                row["stopOnCompletion"] = True
             _activate(ws, rows, row, now)
             rows.insert(0, row)
             write(path, rows)
-        elif op != "list":
+        elif op not in ("list", "dismiss"):
             row = next((r for r in rows if r["project"] == project and r["id"] == req.get("id")), None)
             if not row:
                 raise ValueError("未找到该定时任务，请刷新")
@@ -284,6 +333,8 @@ def change(ws, req, now=None):
             if op in ("resume", "run", "edit"):
                 if _identity(ws.project) != row["identity"]:
                     raise ValueError("项目目录已被替换，请重新创建任务")
+                if "until" in row and now >= row["until"]:
+                    raise ValueError("已超过计划截止时间，请按需新建任务")
             if op == "delete":
                 rows.remove(row)
             elif op == "pause" and row["state"] == "active":
@@ -303,6 +354,10 @@ def change(ws, req, now=None):
                 raise ValueError("任务状态已更新，请刷新")
             write(path, rows)
         warning = ""
+        if choice:
+            if op != "dismiss":
+                choice["id"] = row["id"]
+            write(_file(ws.state_file(thread).parent, "timer-choice.json"), choice)
         if op in ("delete", "pause") and not any(r["state"] == "active" for r in rows):
             try:
                 timer_agent.remove(store, Path.home())
@@ -318,4 +373,4 @@ def change(ws, req, now=None):
         jobs = {j["run"]: j for j in ws.jobs() if j.get("run")}
         hidden = ws.hidden()
         items = [dict(r, history=[_status(ws, e, jobs, hidden) for e in r["history"]]) for r in mine]
-        return dict(items=items, warning=warning)
+        return dict(items=items, warning=warning, choice=choice)
