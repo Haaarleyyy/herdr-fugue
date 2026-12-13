@@ -198,7 +198,7 @@ export default class Studio extends View {
   }
   missing() {
     if(!this.data?.health)return [];
-    const required=this.dispatch?[this.route,...this.dispatch]:this.parallel?this.parallel.map(k=>this.agentRoute(k)):this.mode==="orchestra"&&this.orchestra?[this.orchestra.plan_lead,...this.orchestra.plan_critics,this.orchestra.lead,...this.orchestra.workers.map(w=>w.route),this.orchestra.review]:this.mode==="team"?[this.routes.plan,this.routes.build,this.routes.review]:[this.route];
+    const required=this.dispatch?[this.route,...this.dispatch]:this.parallel?this.parallel.map(k=>this.agentRoute(k)):this.mode==="orchestra"&&this.orchestra?[this.orchestra.plan_lead,...this.orchestra.plan_critics,this.orchestra.lead,...this.orchestra.workers.flatMap(w=>w.sub_route?[w.route,w.sub_route]:[w.route]),this.orchestra.review]:this.mode==="team"?[this.routes.plan,this.routes.build,this.routes.review]:[this.route];
     return [...new Set(required.filter(Boolean).map(v=>v.split(":")[0]))]
       .filter(b=>!this.data.health.some(s=>s.cmd===b&&s.ok));
   }
@@ -208,7 +208,7 @@ export default class Studio extends View {
       this.orchestra.plan_lead=route;
       this.orchestra.plan_critics=this.orchestra.plan_critics.map(()=>route);
       this.orchestra.lead=route;
-      this.orchestra.workers=this.orchestra.workers.map(w=>({...w,route}));
+      this.orchestra.workers=this.orchestra.workers.map(w=>({...w,route,sub_route:""}));
       this.orchestra.review=route;
       this.orchestra.fallback=route;
       this.gate=true;

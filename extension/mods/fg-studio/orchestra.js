@@ -10,6 +10,7 @@ const WORKER_STATES = {
   checking: "待核验",
   input: "待回答",
   running: "执行中",
+  delegating: "部门分派中",
   done: "已完成",
   stopped: "已停止",
   failed: "未完成",
@@ -43,7 +44,8 @@ export function cloneOrchestra(cfg) {
     plan_critics: [...(cfg.plan_critics || [])],
     plan_debate_rounds: Math.max(1, Math.min(3, Number(cfg.plan_debate_rounds || 2))),
     lead: cfg.lead,
-    workers: (cfg.workers || []).map(w => ({ ...w })),
+    allow_dynamic_workers: Boolean(cfg.allow_dynamic_workers),
+    workers: (cfg.workers || []).map(w => ({ ...w, can_delegate: Boolean(w.can_delegate), sub_route: w.sub_route || "" })),
     review: cfg.review,
     fallback: cfg.fallback,
     plan_gate: cfg.plan_gate !== false,
@@ -102,6 +104,8 @@ export function orchestraRoster(d) {
       kind: tpl.kind,
       route: defaultRoute(tpl.kind),
       writable: tpl.writable,
+      can_delegate: Boolean(tpl.can_delegate),
+      sub_route: "",
     });
   };
   const addCustom = () => {
@@ -115,22 +119,24 @@ export function orchestraRoster(d) {
       kind: "custom",
       route: defaultRoute("code"),
       writable: true,
+      can_delegate: false,
+      sub_route: "",
     });
     d.orchWorkerName.set_value("");
   };
   const templates = d.data?.workerTemplates || [
-    { id: "backend", name: "后端实现", kind: "code", writable: true },
-    { id: "report", name: "汇报撰写", kind: "doc", writable: true },
-    { id: "frontend", name: "前端实现", kind: "code", writable: true },
-    { id: "test", name: "测试验证", kind: "test", writable: true },
-    { id: "research", name: "资料调研", kind: "research", writable: false },
+    { id: "backend", name: "后端实现", kind: "code", writable: true, can_delegate: true },
+    { id: "report", name: "汇报撰写", kind: "doc", writable: true, can_delegate: false },
+    { id: "frontend", name: "前端实现", kind: "code", writable: true, can_delegate: true },
+    { id: "test", name: "测试验证", kind: "test", writable: true, can_delegate: false },
+    { id: "research", name: "资料调研", kind: "research", writable: false, can_delegate: false },
   ];
 
   return v_flex().gap(9).flex_none().w_full().rounded(14).border_1().border_color(t.border).p(12)
     .child(h_flex().items_center().gap(6).flex_wrap()
       .child(glyph("layers", 16, t.accent))
       .child(line("深度编排", 13).font_semibold())
-      .child(line("多模型方案会审 → 人工确认 → 主控拆单与监工 → 独立终审", 11.5, t.muted))
+      .child(line("多模型会审 → 确认 → 主控动态扩编与分管部门（最多三层） → 独立终审", 11.5, t.muted))
       .child(gap())
       .child(button("orch-save", "保存为项目默认", null, c => d.saveOrchestra(c), { h: 25, size: 11.5, border: true, off: d.pending })))
     .child(h_flex().items_center().gap(5).flex_wrap()
@@ -149,17 +155,22 @@ export function orchestraRoster(d) {
     .child(h_flex().items_center().gap(5).flex_wrap()
       .child(line("2. 确认后主控", 12, t.muted).w(74).flex_none())
       .child(modelPill(d, "orch-lead", "主控", cfg.lead, "orch:lead", { max: 15 }))
-      .child(line("确认方案后拆单、监控子代理与汇总", 11.5, t.dim)))
+      .child(button("orch-dynamic", "主控可动态扩编", cfg.allow_dynamic_workers ? "circle-check" : "square",
+        () => { cfg.allow_dynamic_workers = !cfg.allow_dynamic_workers; },
+        { h: 25, size: 11.5, on: !!cfg.allow_dynamic_workers, border: !cfg.allow_dynamic_workers, tip: "开启后，主控除固定工位外，还可按需动态增派最多 2 个第 2 层部门工位" }))
+      .child(line("确认方案后拆单、监控与汇总", 11.5, t.dim)))
     .child(v_flex().gap(5).flex_none().w_full()
       .child(h_flex().items_center().gap(5).flex_wrap()
         .child(line("3. 子代理工位", 12, t.muted).w(74).flex_none())
-        .child(line(cfg.workers.length + " / 4", 11.5, t.dim)))
+        .child(line("固定 " + cfg.workers.length + " / 4" + (cfg.allow_dynamic_workers ? " · 主控可动态增派 +2（最多 3 层）" : " · 最多 3 层"), 11.5, t.dim)))
       .child(h_flex().items_center().gap(5).flex_wrap().pl(2)
         .children(cfg.workers.map((w, i) =>
           h_flex().items_center().rounded(8).bg(t.selected).flex_none().pr(2)
             .child(modelPill(d, "orch-w-" + i, (i + 1) + " " + w.name, w.route, "orch:worker:" + i, { border: false, max: 13 }))
             .child(button("orch-w-rw-" + i, w.writable ? "读写" : "只读", null, () => { w.writable = !w.writable; },
               { h: 24, size: 11, color: w.writable ? t.accent : t.dim, tip: w.writable ? "允许改文件，点击切为只读" : "仅只读分析，点击切为可写" }))
+            .child(button("orch-w-delg-" + i, w.can_delegate ? "可分派" : "直出", null, () => { w.can_delegate = !w.can_delegate; },
+              { h: 24, size: 11, color: w.can_delegate ? t.accent : t.dim, tip: w.can_delegate ? "分管部门工位：任务庞大时可拆派最多 3 个第 3 层子代理，点击改为单工位直出" : "单工位直出：点击切换为分管部门（允许下派第 3 层子代理）" }))
             .when(cfg.workers.length > 1, e => e.child(button("orch-w-del-" + i, "", "x", () => cfg.workers.splice(i, 1), { i: 12, h: 24, tip: "移除工位 " + w.name }))))))
       .when(cfg.workers.length < 4, e => e.child(h_flex().items_center().gap(4).flex_wrap().pl(2)
         .children(templates.filter(tpl => !cfg.workers.some(w => w.id === tpl.id)).map(tpl =>
@@ -178,9 +189,48 @@ export function orchestraRoster(d) {
 function stageStepIndex(stage) {
   if (["plan_draft", "plan_critique", "plan_converge"].includes(stage)) return 0;
   if (stage === "confirm") return 1;
-  if (["lead_assign", "execute", "lead_supervise", "lead_integrate", "lead_rework", "input"].includes(stage)) return 2;
+  if (["lead_assign", "dept_plan", "execute", "dept_integrate", "lead_supervise", "lead_integrate", "lead_rework", "input"].includes(stage)) return 2;
   if (["review", "fallback", "complete"].includes(stage)) return 3;
   return 2;
+}
+
+function subWorkerRow(d, w, sub, i, si, allSubs, live) {
+  const t = theme(), v = d.detail;
+  const subKey = v.id + "-w-" + w.id + "-sub-" + sub.id;
+  const subOpen = !!d.orchOpen[subKey];
+  const subRunning = live && sub.status === "running";
+  const waitingDeps = (sub.depends_on || []).filter(dep => {
+    const up = allSubs.find(x => x.id === dep);
+    return up && up.status !== "done";
+  });
+  const depNames = (sub.depends_on || []).map(dep => allSubs.find(x => x.id === dep)?.name || dep);
+  const tag = (sub.route || w.route || "codex:default").split(":")[0];
+  const stateLabel = subRunning ? "执行中" : (sub.status === "pending" && waitingDeps.length ? "等待前置" : WORKER_STATES[sub.status] || sub.status);
+  const stateColor = sub.status === "done" ? "#259673" : sub.status === "failed" ? "#D97731" : subRunning ? t.accent : t.dim;
+
+  return v_flex().flex_none().w_full().rounded(10).bg(t.chrome).gap(5).p(8)
+    .child(h_flex().items_center().flex_wrap().gap(6)
+      .child(button("ow-sub-" + i + "-" + si, "L3  " + sub.name, provider(tag, 13), () => { d.orchOpen[subKey] = !subOpen; },
+        { arrow: true, color: t.foreground, h: 24, size: 12, tip: subOpen ? "收起第 3 层子代理详情" : "展开第 3 层子代理详情" }))
+      .child(line(sub.writable ? "读写" : "只读", 10.5, sub.writable ? t.accent : t.dim))
+      .when(d.w > 540, e => e.child(line(caption(d.data, sub.route || w.route), 11, t.dim)))
+      .when(depNames.length > 0, e => e.child(line("依赖：" + depNames.join("、"), 10.5, t.muted)))
+      .child(gap())
+      .when(subRunning && !!sub.started && d.w > 420, e => e.child(line(elapsed(sub.started), 11, t.dim)))
+      .when(subRunning, e => e.child(glyph("spinner", 12, t.accent).spin(940)))
+      .child(line(stateLabel, 11.5, stateColor).pr(2)))
+    .when(!!sub.instruction, e => e.child(subOpen ? para(sub.instruction, t.muted).px(4) : line(sub.instruction, 12, t.muted).px(4).tooltip(sub.instruction)))
+    .when(!!sub.allowed_paths?.length && (subOpen || !!sub.out_of_scope_files?.length), e => e.child(line("子范围：" + sub.allowed_paths.join(", "), 11, t.dim).px(4)))
+    .when(!!sub.changed_files?.length, e => e.child(line("改动文件（" + sub.changed_files.length + "）：" + sub.changed_files.slice(0, 6).join(", "), 11, t.muted).px(4)))
+    .when(!!sub.out_of_scope_files?.length, e => e.child(line("⚠️ 越界文件：" + sub.out_of_scope_files.join(", "), 11, "#D97731").px(4)))
+    .when(!!sub.error, e => e.child(para(sub.error, "#D97731").px(4)))
+    .when(subOpen && !!sub.messages?.length, e => e.children(sub.messages.map((m, k) =>
+      v_flex().w_full().flex_none().p(4).gap(3)
+        .child(line(m.role === "user" ? "人工指令" : sub.name + " · 汇报", 11, m.role === "user" ? t.muted : t.accent))
+        .child(m.role === "user" ? para(m.text, t.foreground) : md(subKey + "-m-" + k, m.text))
+        .when(!!m.activity?.rows?.length, x => x.child(inlineActivity(d, subKey + "-m-" + k, m.activity))))))
+    .when(subRunning || (subOpen && !!sub.activity?.rows?.length && !["done", "input"].includes(sub.status)),
+      e => e.child(inlineActivity(d, subKey + "-work-" + sub.started, sub.activity, subRunning)));
 }
 
 function workerCard(d, w, i, allWorkers) {
@@ -188,14 +238,15 @@ function workerCard(d, w, i, allWorkers) {
   const key = v.id + "-w-" + w.id;
   const open = !!d.orchOpen[key];
   const canControl = !live && !v.question && !v.orchestra.board.has_pending_results && !!v.orchestra.board.outline && !["input", "cancelled"].includes(v.stage);
-  const running = live && w.status === "running";
+  const running = live && (w.status === "running" || w.status === "delegating");
+  const subs = w.sub_workers || [];
   const waitingDeps = (w.depends_on || []).filter(dep => {
     const up = allWorkers.find(x => x.id === dep);
     return up && up.status !== "done";
   });
   const depNames = (w.depends_on || []).map(dep => allWorkers.find(x => x.id === dep)?.name || dep);
   const tag = (w.route || "codex:default").split(":")[0];
-  const stateLabel = running ? "执行中" : (w.status === "pending" && waitingDeps.length ? "等待上游" : WORKER_STATES[w.status] || w.status);
+  const stateLabel = running ? (w.status === "delegating" ? "部门分派中" : "执行中") : (w.status === "pending" && waitingDeps.length ? "等待上游" : WORKER_STATES[w.status] || w.status);
   const stateColor = w.status === "done" ? "#259673" : w.status === "failed" ? "#D97731" : running ? t.accent : t.dim;
   const lastMsg = [...(w.messages || [])].reverse().find(m => m.role !== "user");
   const nudging = d.orchNudgeId === key;
@@ -204,7 +255,10 @@ function workerCard(d, w, i, allWorkers) {
     .child(h_flex().items_center().flex_wrap().gap(6)
       .child(button("ow-exp-" + i, (i + 1) + "  " + w.name, provider(tag, 15), () => { d.orchOpen[key] = !open; },
         { arrow: true, color: t.foreground, h: 27, tip: open ? "收起详情" : "展开详情" }))
+      .when(!!w.dynamic, e => e.child(line("动态扩编", 11, "#256AD5").font_medium()))
       .child(line(w.writable ? "读写" : "只读", 11, w.writable ? t.accent : t.dim))
+      .when(subs.length > 0, e => e.child(line("部门分派 · " + subs.filter(s => s.status === "done").length + "/" + subs.length + " 子代理", 11, t.accent)))
+      .when(subs.length === 0 && !!w.can_delegate, e => e.child(line("分管部门", 11, t.dim)))
       .when(d.w > 540, e => e.child(line(caption(d.data, w.route), 11.5, t.dim)))
       .when(depNames.length > 0, e => e.child(line("依赖：" + depNames.join("、"), 11, t.muted)))
       .child(gap())
@@ -212,7 +266,10 @@ function workerCard(d, w, i, allWorkers) {
       .when(running, e => e.child(glyph("spinner", 13, t.accent).spin(940)))
       .child(line(stateLabel, 12, stateColor).pr(4)))
     .when(!!w.instruction, e => e.child(open ? para(w.instruction, t.muted).px(6) : line(w.instruction, 12.5, t.muted).px(6).tooltip(w.instruction)))
+    .when(!!w.delegation_outline && (open || running || subs.length > 0), e => e.child(line("部门拆单：" + w.delegation_outline, 11.5, t.dim).px(6).tooltip(w.delegation_outline)))
     .when(!!w.allowed_paths?.length && (open || !!w.out_of_scope_files?.length), e => e.child(line("允许范围：" + w.allowed_paths.join(", "), 11.5, t.dim).px(6)))
+    .when(subs.length > 0, e => e.child(v_flex().gap(5).pl(10).ml(6).border_l(2).border_color(t.border).flex_none()
+      .children(subs.map((sub, si) => subWorkerRow(d, w, sub, i, si, subs, live)))))
     .when(!!w.changed_files?.length, e => e.child(line("改动文件（" + w.changed_files.length + "）：" + w.changed_files.slice(0, 6).join(", "), 11.5, t.muted).px(6)))
     .when(!!w.out_of_scope_files?.length, e => e.child(line("⚠️ 越界文件：" + w.out_of_scope_files.join(", "), 11.5, "#D97731").px(6)))
     .when(!!w.error, e => e.child(para(w.error, "#D97731").px(6)))
@@ -261,7 +318,7 @@ export function orchestraBoard(d, composerFn, progressFn) {
   const logKey = v.id + "-suplog";
   const logOpen = !!d.orchOpen[logKey];
   const workers = b.workers || [];
-  const showExec = !!b.outline || !!b.supervision_log?.length || ["lead_assign", "execute", "lead_supervise", "lead_integrate", "lead_rework", "review", "fallback", "complete"].includes(status);
+  const showExec = !!b.outline || !!b.supervision_log?.length || ["lead_assign", "dept_plan", "execute", "dept_integrate", "lead_supervise", "lead_integrate", "lead_rework", "review", "fallback", "complete"].includes(status);
 
   const foot = live
     ? progressFn(d)

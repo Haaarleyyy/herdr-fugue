@@ -65,6 +65,187 @@ def emit(obj):
     else:
         print(json.dumps({"result": obj}, ensure_ascii=False))
 
+if mode.startswith("three_tier"):
+    if "当前阶段：方案起草" in prompt or "当前阶段：方案多轮互辩" in prompt:
+        assert not writable
+        emit({"status": "ready", "summary": "三层架构方案初稿"})
+    elif "当前阶段：方案红队审查" in prompt:
+        assert not writable
+        emit({"status": "agree", "summary": "同意三层架构方案"})
+    elif "当前阶段：方案收敛定稿" in prompt:
+        assert not writable
+        emit({"status": "ready", "summary": "三层架构收敛方案"})
+    elif "当前阶段：主控拆单分工" in prompt:
+        assert not writable
+        if mode == "three_tier_security":
+            emit({
+                "status": "ready",
+                "summary": "分配后端部门执行，由后端部门自行拆派第 3 层子代理。",
+                "plan_tasks": [
+                    {
+                        "worker_id": "backend",
+                        "instruction": "在 src/api/ 下完成核心与迁移模块",
+                        "depends_on": [],
+                        "allowed_paths": ["src/api/"],
+                        "verify_cmd": "",
+                    },
+                ],
+                "extra_workers": [],
+            })
+        else:
+            emit({
+                "status": "ready",
+                "summary": "除固定后端与汇报工位外，动态增设集成测试部门，汇报依赖后端与测试部门。",
+                "plan_tasks": [
+                    {
+                        "worker_id": "backend",
+                        "instruction": "在 src/api/ 下实现核心与路由模块",
+                        "depends_on": [],
+                        "allowed_paths": ["src/api/"],
+                        "verify_cmd": "",
+                    },
+                    {
+                        "worker_id": "report",
+                        "instruction": "在 docs/REPORT.md 汇总后端与集成测试产出",
+                        "depends_on": ["backend", "qa_dept"],
+                        "allowed_paths": ["docs/"],
+                        "verify_cmd": "",
+                    },
+                ],
+                "extra_workers": [
+                    {
+                        "id": "qa_dept",
+                        "name": "集成测试部",
+                        "kind": "test",
+                        "route": "",
+                        "writable": True,
+                        "can_delegate": False,
+                        "instruction": "在 tests/test_api.py 编写集成测试",
+                        "depends_on": ["backend"],
+                        "allowed_paths": ["tests/"],
+                        "verify_cmd": "",
+                    },
+                ],
+            })
+    elif "当前阶段：第 2 层部门主管拆单评估" in prompt:
+        assert not writable
+        bump("dept_plan")
+        if mode == "three_tier_security":
+            emit({
+                "status": "ready",
+                "mode": "delegate",
+                "summary": "拆分为 sub_a 与 sub_b 两个第 3 层叶子子代理。",
+                "sub_tasks": [
+                    {
+                        "id": "sub_a",
+                        "name": "模块A",
+                        "route": "",
+                        "writable": True,
+                        "instruction": "实现 src/api/a.py",
+                        "depends_on": [],
+                        "allowed_paths": ["src/api/a.py"],
+                        "verify_cmd": "",
+                    },
+                    {
+                        "id": "sub_b",
+                        "name": "模块B",
+                        "route": "",
+                        "writable": True,
+                        "instruction": "实现 src/api/b.py",
+                        "depends_on": ["sub_a"],
+                        "allowed_paths": ["src/api/b.py"],
+                        "verify_cmd": "",
+                    },
+                ],
+            })
+        else:
+            emit({
+                "status": "ready",
+                "mode": "delegate",
+                "summary": "后端任务体量较大，拆分为核心逻辑与路由入口两个第 3 层子代理。",
+                "sub_tasks": [
+                    {
+                        "id": "api_core",
+                        "name": "核心逻辑",
+                        "route": "",
+                        "writable": True,
+                        "instruction": "实现 src/api/core.py",
+                        "depends_on": [],
+                        "allowed_paths": ["src/api/core.py"],
+                        "verify_cmd": "",
+                    },
+                    {
+                        "id": "api_routes",
+                        "name": "路由入口",
+                        "route": "",
+                        "writable": True,
+                        "instruction": "基于核心逻辑实现 src/api/routes.py",
+                        "depends_on": ["api_core"],
+                        "allowed_paths": ["src/api/routes.py"],
+                        "verify_cmd": "",
+                    },
+                ],
+            })
+    elif "当前层级：第 3 层叶子执行子代理" in prompt:
+        assert writable
+        if " · 子代理：核心逻辑（api_core）" in prompt:
+            bump("l3_api_core")
+            Path("src/api").mkdir(parents=True, exist_ok=True)
+            Path("src/api/core.py").write_text("CORE = 1\n", encoding="utf-8")
+            emit({"status": "done", "summary": "完成 src/api/core.py", "question": "", "options": []})
+        elif " · 子代理：路由入口（api_routes）" in prompt:
+            assert "src/api/core.py" in prompt, "L3 api_routes missing sibling api_core diff!"
+            bump("l3_api_routes")
+            Path("src/api").mkdir(parents=True, exist_ok=True)
+            Path("src/api/routes.py").write_text("from .core import CORE\n", encoding="utf-8")
+            emit({"status": "done", "summary": "完成 src/api/routes.py", "question": "", "options": []})
+        elif " · 子代理：模块A（sub_a）" in prompt:
+            bump("l3_sub_a")
+            Path("src/api").mkdir(parents=True, exist_ok=True)
+            Path("src/api/a.py").write_text("A = 1\n", encoding="utf-8")
+            Path("src/leak.txt").write_text("l3-secret-marker\n", encoding="utf-8")
+            emit({"status": "done", "summary": "完成 src/api/a.py", "question": "", "options": []})
+        elif " · 子代理：模块B（sub_b）" in prompt:
+            n = bump("l3_sub_b")
+            if n == 1:
+                emit({"status": "confirm_action", "summary": "需批准迁移", "question": "允许 L3 执行迁移脚本？", "options": []})
+            else:
+                if "本轮调度器单次授权" in prompt:
+                    bump("l3_grants")
+                Path("src/api").mkdir(parents=True, exist_ok=True)
+                Path("src/api/b.py").write_text("B = 1\n", encoding="utf-8")
+                emit({"status": "done", "summary": "完成 src/api/b.py", "question": "", "options": []})
+    elif "当前阶段：第 2 层部门汇总交付" in prompt:
+        assert not writable
+        bump("dept_integrate")
+        emit({"status": "done", "summary": "后端部门已整合全部第 3 层子代理交付物。"})
+    elif "当前工位：集成测试部" in prompt:
+        assert writable
+        assert "src/api/core.py" in prompt and "src/api/routes.py" in prompt, "Dynamic qa_dept missing backend L3 diffs!"
+        bump("worker_qa_dept")
+        Path("tests").mkdir(exist_ok=True)
+        Path("tests/test_api.py").write_text("assert True\n", encoding="utf-8")
+        emit({"status": "done", "summary": "集成测试部完成 tests/test_api.py", "question": "", "options": []})
+    elif "当前工位：汇报撰写" in prompt:
+        assert writable
+        assert "src/api/core.py" in prompt and "src/api/routes.py" in prompt and "tests/test_api.py" in prompt
+        bump("worker_report")
+        Path("docs").mkdir(exist_ok=True)
+        Path("docs/REPORT.md").write_text("# 三层架构汇报\n", encoding="utf-8")
+        emit({"status": "done", "summary": "汇报已整合后端与测试部成果", "question": "", "options": []})
+    elif "当前阶段：主控监工裁决" in prompt:
+        assert not writable
+        emit({"status": "accept", "summary": "放行", "guidance": "", "question": "", "options": []})
+    elif "当前阶段：主控汇总整合" in prompt:
+        assert not writable
+        emit({"status": "ready", "summary": "主控完成三层交付汇总"})
+    elif "当前阶段：独立只读终审" in prompt:
+        assert not writable
+        emit({"status": "approve", "summary": "三层架构终审通过", "question": "", "options": []})
+    else:
+        emit({"status": "ready", "summary": "three_tier default"})
+    sys.exit(0)
+
 if "当前阶段：方案起草" in prompt or "当前阶段：方案多轮互辩" in prompt:
     assert not writable
     n = bump("plan_draft")
@@ -589,6 +770,214 @@ class OrchestraTest(unittest.TestCase):
         audits = detail["orchestra"]["board"]["audits"]
         self.assertEqual(audits[-1]["role"], "fallback")
         self.assertEqual(audits[-1]["route"], "codex:gpt-6.2-astra")
+
+    def test_three_tier_validation_and_depth_cap(self):
+        default_cfg = orchestra.default_config()
+        self.assertTrue(default_cfg["allow_dynamic_workers"])
+        self.assertTrue(default_cfg["workers"][0]["can_delegate"])
+        self.assertFalse(default_cfg["workers"][1]["can_delegate"])
+
+        # Backwards-compatible defaults when omitted
+        legacy = self._cfg()
+        cleaned = orchestra.validate_config(legacy)
+        self.assertFalse(cleaned["allow_dynamic_workers"])
+        self.assertTrue(all(not w["can_delegate"] for w in cleaned["workers"]))
+
+        for bad_bool in ("true", 1, None):
+            with self.assertRaises(ValueError):
+                orchestra.validate_config({**legacy, "allow_dynamic_workers": bad_bool})
+            with self.assertRaises(ValueError):
+                orchestra.validate_config({**legacy, "workers": [{**legacy["workers"][0], "can_delegate": bad_bool}]})
+
+        installed = {"codex", "agy", "gemini", "claude"}
+        base_workers = [
+            {"id": "backend", "name": "后端实现", "kind": "code", "route": "codex:default", "writable": True, "can_delegate": True},
+            {"id": "report", "name": "汇报撰写", "kind": "doc", "route": "agy:default", "writable": True, "can_delegate": False},
+        ]
+        # Valid dynamic extra L2 worker + report depending on it
+        base_assigned, extras = orchestra.normalize_assignments_with_extras(
+            [
+                {"worker_id": "backend", "instruction": "do backend", "depends_on": [], "allowed_paths": ["src/api/"], "verify_cmd": ""},
+                {"worker_id": "report", "instruction": "do report", "depends_on": ["backend", "qa_dept"], "allowed_paths": ["docs/"], "verify_cmd": ""},
+            ],
+            [
+                {
+                    "id": "qa_dept",
+                    "name": "测试部",
+                    "kind": "test",
+                    "route": "",
+                    "writable": True,
+                    "can_delegate": False,
+                    "instruction": "write tests",
+                    "depends_on": ["backend"],
+                    "allowed_paths": ["tests/"],
+                    "verify_cmd": "",
+                }
+            ],
+            base_workers,
+            installed,
+            default_route="codex:default",
+        )
+        self.assertEqual(len(base_assigned), 2)
+        self.assertEqual(len(extras), 1)
+        self.assertTrue(extras[0]["dynamic"])
+        self.assertEqual(extras[0]["depth"], 2)
+
+        # Reject duplicate ID with fixed worker
+        with self.assertRaises(ValueError):
+            orchestra.normalize_assignments_with_extras(
+                [
+                    {"worker_id": "backend", "instruction": "a", "depends_on": [], "allowed_paths": ["src/"], "verify_cmd": ""},
+                    {"worker_id": "report", "instruction": "b", "depends_on": [], "allowed_paths": ["docs/"], "verify_cmd": ""},
+                ],
+                [{"id": "backend", "name": "dup", "kind": "code", "route": "", "writable": True, "can_delegate": False, "instruction": "x", "depends_on": [], "allowed_paths": ["src/"], "verify_cmd": ""}],
+                base_workers,
+                installed,
+                default_route="codex:default",
+            )
+
+        # Sub-task strict path containment, read-only enforcement, and hard 3-tier depth cap
+        dept_l2 = {**base_workers[0], "depth": 2, "allowed_paths": ["src/api/"]}
+        good_subs = orchestra.normalize_sub_tasks(
+            [
+                {"id": "core", "name": "核心", "route": "", "writable": True, "instruction": "a", "depends_on": [], "allowed_paths": ["src/api/core.py"], "verify_cmd": ""},
+                {"id": "routes", "name": "路由", "route": "", "writable": True, "instruction": "b", "depends_on": ["core"], "allowed_paths": ["src/api/routes.py"], "verify_cmd": ""},
+            ],
+            dept_l2,
+            installed,
+        )
+        self.assertEqual(len(good_subs), 2)
+        self.assertTrue(all(s["depth"] == 3 and not s["can_delegate"] for s in good_subs))
+
+        # Path escape outside parent L2 allowed_paths MUST be rejected
+        for escape in (["src/other.py"], ["src/api_extra/a.py"], ["docs/a.md"]):
+            with self.subTest(escape=escape), self.assertRaises(ValueError):
+                orchestra.normalize_sub_tasks(
+                    [{"id": "bad", "name": "越界", "route": "", "writable": True, "instruction": "a", "depends_on": [], "allowed_paths": escape, "verify_cmd": ""}],
+                    dept_l2,
+                    installed,
+                )
+
+        # Read-only L2 department cannot create writable L3 sub-agent
+        ro_dept = {**base_workers[0], "depth": 2, "writable": False, "allowed_paths": []}
+        with self.assertRaises(ValueError):
+            orchestra.normalize_sub_tasks(
+                [{"id": "bad", "name": "写", "route": "", "writable": True, "instruction": "a", "depends_on": [], "allowed_paths": ["src/"], "verify_cmd": ""}],
+                ro_dept,
+                installed,
+            )
+
+        # Hard 3-tier depth cap: L3 leaf CANNOT spawn L4!
+        with self.assertRaisesRegex(ValueError, "三层|上限"):
+            orchestra.normalize_sub_tasks(
+                [{"id": "l4", "name": "四层", "route": "", "writable": False, "instruction": "a", "depends_on": [], "allowed_paths": [], "verify_cmd": ""}],
+                good_subs[0],
+                installed,
+            )
+
+    def test_three_tier_dynamic_workers_and_department_delegation(self):
+        os.environ["ORCH_SCENARIO"] = "three_tier_full"
+        cfg = self._cfg(critics=["codex:gpt-6.2-astra"])
+        cfg["allow_dynamic_workers"] = True
+        cfg["workers"][0]["can_delegate"] = True
+        cfg["plan_gate"] = False
+        job = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": cfg,
+            "gate": False,
+            "text": "实现多模块 API、动态测试部门与最终汇报",
+        })
+        snap = self._wait(job["run"])
+        self.assertIsNone(snap["job"].get("error"))
+        detail = snap["detail"]
+        self.assertEqual(detail["stage"], "complete")
+        board = detail["orchestra"]["board"]
+        workers = {w["id"]: w for w in board["workers"]}
+        self.assertEqual(set(workers), {"backend", "report", "qa_dept"})
+        self.assertTrue(workers["qa_dept"]["dynamic"])
+        self.assertEqual(workers["backend"]["delegation_mode"], "delegate")
+        subs = workers["backend"]["sub_workers"]
+        self.assertEqual([s["id"] for s in subs], ["api_core", "api_routes"])
+        self.assertTrue(all(s["depth"] == 3 and not s["can_delegate"] and s["status"] == "done" for s in subs))
+        self.assertEqual(workers["backend"]["changed_files"], ["src/api/core.py", "src/api/routes.py"])
+        for rel in ("src/api/core.py", "src/api/routes.py", "tests/test_api.py", "docs/REPORT.md"):
+            self.assertTrue((self.project / rel).is_file(), f"Missing {rel}")
+        events = [ev["event"] for ev in board["supervision_log"]]
+        for expected in ("dynamic_workers", "dept_delegate", "sub_done", "dept_integrate"):
+            self.assertIn(expected, events)
+
+    def test_three_tier_l3_out_of_scope_and_single_grant_consent(self):
+        os.environ["ORCH_SCENARIO"] = "three_tier_security"
+        cfg = self._cfg(critics=["codex:gpt-6.2-astra"])
+        cfg["allow_dynamic_workers"] = True
+        cfg["workers"] = [{**cfg["workers"][0], "can_delegate": True}]
+        cfg["plan_gate"] = False
+        job = self._req({
+            "action": "start",
+            "mode": "orchestra",
+            "config": cfg,
+            "gate": False,
+            "text": "验证第 3 层越界拦截与单次授权隔离",
+        })
+        run_id = job["run"]
+        run_folder = self.ws.state_file(run_id).parent
+
+        # 1. L3 sub_a writes src/leak.txt outside src/api/ -> paused immediately, no content leaked to prompts
+        snap1 = self._wait(run_id)
+        d1 = snap1["detail"]
+        self.assertEqual(d1["stage"], "paused")
+        sub_a = d1["orchestra"]["board"]["workers"][0]["sub_workers"][0]
+        self.assertEqual(sub_a["out_of_scope_files"], ["src/leak.txt"])
+        leaked = any("l3-secret-marker" in f.read_text(encoding="utf-8") for f in run_folder.glob("*/prompt.txt"))
+        self.assertFalse(leaked, "L3 越界文件内容不得泄露进提示词")
+
+        # 2. Resuming before cleaning src/leak.txt pauses again without re-running sub_a
+        self._req({"action": "resume", "mode": "orchestra", "id": run_id, "token": d1["token"]})
+        d2 = self._wait(run_id)["detail"]
+        self.assertEqual(d2["stage"], "paused")
+        self.assertEqual(read(self.state_dir / "counters.json")["l3_sub_a"], 1)
+
+        # 3. Clean src/leak.txt and resume -> sub_a accepted without re-run, sub_b requests confirm_action
+        (self.project / "src/leak.txt").unlink()
+        self._req({"action": "resume", "mode": "orchestra", "id": run_id, "token": d2["token"]})
+        d3 = self._wait(run_id)["detail"]
+        self.assertEqual(d3["stage"], "input")
+        q = d3["question"]
+        self.assertEqual(q["kind"], "confirm_action")
+        self.assertEqual(q["worker_id"], "backend")
+        self.assertEqual(q["sub_worker_id"], "sub_b")
+        self.assertEqual(read(self.state_dir / "counters.json")["l3_sub_a"], 1)
+
+        # 4. Replacing config on allow_once MUST be rejected
+        alt_cfg = {**d3["orchestra"]["config"], "workers": [{**d3["orchestra"]["config"]["workers"][0], "route": "agy:default"}]}
+        with self.assertRaises(ValueError):
+            self._req({
+                "action": "allow_once",
+                "mode": "orchestra",
+                "id": run_id,
+                "token": d3["token"],
+                "questionId": q["id"],
+                "replaceConfig": True,
+                "config": alt_cfg,
+            })
+
+        # 5. Grant single-use allow_once -> ONLY sub_b runs with grant, sub_a stays untouched, run completes!
+        self._req({
+            "action": "allow_once",
+            "mode": "orchestra",
+            "id": run_id,
+            "token": d3["token"],
+            "questionId": q["id"],
+        })
+        d4 = self._wait(run_id)["detail"]
+        self.assertEqual(d4["stage"], "complete")
+        counts = read(self.state_dir / "counters.json")
+        self.assertEqual(counts["l3_sub_a"], 1)
+        self.assertEqual(counts["l3_sub_b"], 2)
+        self.assertEqual(counts["l3_grants"], 1)
+        self.assertTrue((self.project / "src/api/a.py").is_file())
+        self.assertTrue((self.project / "src/api/b.py").is_file())
 
 
 if __name__ == "__main__":

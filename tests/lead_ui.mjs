@@ -171,7 +171,58 @@ assert.deepEqual([...buttons.keys()].filter(id=>id.startsWith("fg-eff-")),
 click(effBand,"eff-persistent");
 click(effBand,"select");
 assert.equal(effBand.orchestra.lead,"codex:gpt-6.3-astra@persistent");
-console.log("Verified Orchestra configuration, mode switching, Codex efforts and per-question consent.");
+
+// Verify 3-tier hierarchy controls (dynamic L2 workers + L2->L3 department delegation) and L3 tree rendering.
+const tierBand=studio(["claude"]);
+tierBand.data.orchestra={
+  plan_lead:route,plan_critics:[route],plan_debate_rounds:2,lead:route,allow_dynamic_workers:false,
+  workers:[{id:"backend",name:"后端实现",route,writable:true,can_delegate:false}],
+  review:route,fallback:route,plan_gate:true
+};
+tierBand.orchOpen={};
+tierBand.pickAgent("orchestra",cx);
+click(tierBand,"orch-dynamic");
+click(tierBand,"orch-w-delg-0");
+assert.equal(tierBand.orchestra.allow_dynamic_workers,true);
+assert.equal(tierBand.orchestra.workers[0].can_delegate,true);
+request=null;
+tierBand.request("start",cx);
+await pending;
+assert(!tierBand.error,tierBand.error);
+assert.equal(request.config.allow_dynamic_workers,true);
+assert.equal(request.config.workers[0].can_delegate,true);
+tierBand.detail={
+  id:"tier-demo",mode:"orchestra",stage:"input",token:"rev-sub",
+  orchestra:{
+    config:tierBand.orchestra,
+    board:{
+      outline:"主控分工：后端部门拆分为核心与路由，另动态增设测试部门",
+      has_pending_results:false,
+      workers:[
+        {
+          id:"backend",name:"后端实现",route,writable:true,can_delegate:true,
+          status:"input",delegation_mode:"delegate",delegation_outline:"拆分核心与路由",
+          allowed_paths:["src/"],
+          sub_workers:[
+            {id:"core",name:"核心模块",route,writable:true,status:"done",depends_on:[],changed_files:["src/core.py"],instruction:"实现核心"},
+            {id:"routes",name:"路由模块",route,writable:true,status:"input",depends_on:["core"],instruction:"实现路由"}
+          ]
+        },
+        {id:"qa_dept",name:"集成验证",route,writable:false,dynamic:true,status:"pending",depends_on:["backend"],instruction:"验收"}
+      ]
+    }
+  },
+  question:{id:"q-sub",role:"execute",worker_id:"backend",sub_worker_id:"routes",kind:"confirm_action",route,question:"Allow L3 write?"}
+};
+tierBand.job={};
+tierBand.h=650;
+draw(tierBand);
+assert(buttons.has("fg-ow-sub-0-0"));
+assert(buttons.has("fg-ow-sub-0-1"));
+assert(buttons.has("fg-allow"));
+click(tierBand,"ow-sub-0-0");
+assert.equal(tierBand.orchOpen["tier-demo-w-backend-sub-core"],true);
+console.log("Verified Orchestra configuration, mode switching, Codex efforts, 3-tier hierarchy and per-question consent.");
 
 // The catalog can shrink after a project, template or draft has saved an override.
 const baseModel="codex:gpt-6.2-sol", stale=baseModel+"@max";

@@ -15,7 +15,8 @@ const starters=[
 ];
 const phaseName=(d,role)=>d.detail?.mode==="ask"?"分析":d.detail?.mode==="edit"?"修改":({
   plan:"制定方案",plan_draft:"方案起草",plan_critique:"方案红队会审",plan_converge:"方案收敛定稿",
-  lead_assign:"主控拆单分工",execute:"子代理执行",lead_supervise:"主控监工裁决",lead_integrate:"主控汇总整合",lead_rework:"主控定向返工",
+  lead_assign:"主控拆单分工",dept_plan:"部门拆单分派",execute:"子代理执行",dept_integrate:"部门汇总交付",
+  lead_supervise:"主控监工裁决",lead_integrate:"主控汇总整合",lead_rework:"主控定向返工",
   build:"实施",review:"审核",solve:"处理疑难",fallback:"进行备用审核"
 })[role]||"准备";
 function message(d,m,i,render={t:theme(),titles:new Map(),plans:0}) {

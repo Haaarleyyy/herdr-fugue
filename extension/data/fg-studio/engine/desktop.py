@@ -379,11 +379,9 @@ class Workspace:
                 route = req["route"]
             elif state.get("mode") == "orchestra":
                 cfg = orchestra.validate_config(req["config"] if req.get("replaceConfig") and req.get("config") else state["config"])
-                if action == "allow_once" and (req.get("replaceConfig") or q["role"] != "execute" or not any(
-                        w["id"] == q.get("worker_id") and w["route"] == q["route"] and w["writable"]
-                        for w in cfg["workers"])):
+                if action == "allow_once" and (req.get("replaceConfig") or not orchestra.valid_allow_once_target(state, q)):
                     raise ValueError("仅允许提出确认请求的原工位和模型执行")
-                required = orchestra.required_routes(cfg)
+                required = orchestra.required_routes(cfg, state=state)
                 route = None
             else:
                 for name in ("", "launch.lock", "launch.json", "handles", "reports", "memory"):
@@ -395,10 +393,11 @@ class Workspace:
                 required = [route]
         elif req.get("mode") == "orchestra":
             guarded(self.root, "runs")
+            existing = read(self.state_file(req["id"]), {}) if action not in ("start", "follow") else None
             if req.get("config"):
                 cfg = orchestra.validate_config(req["config"])
-            elif action != "start":
-                cfg = orchestra.validate_config(read(self.state_file(req["id"]))["config"])
+            elif existing is not None:
+                cfg = orchestra.validate_config(existing["config"])
             else:
                 cfg = orchestra.project_config(self.data)
             if action in ("start", "follow", "feedback"):
@@ -407,7 +406,7 @@ class Workspace:
                 stage_scope = None
             else:
                 stage_scope = "all"
-            required = [] if stage_scope is None else orchestra.required_routes(cfg, stage_scope)
+            required = [] if stage_scope is None else orchestra.required_routes(cfg, stage_scope, state=existing)
         elif req.get("mode") in ("ask", "edit") and action in ("start","follow","reply","resume"):
             required = [req["route"]]
         else:
