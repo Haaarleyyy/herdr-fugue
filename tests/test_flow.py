@@ -58,6 +58,8 @@ if expected_effort:
         assert f'model_reasoning_effort="{expected_effort}"' in args, args
     elif name == "agy":
         assert arg("--effort") == expected_effort, args
+elif name == "codex":
+    assert not any(a.startswith("model_reasoning_effort=") for a in args), args
 data = step[2]
 with open("calls", "a") as f: print(name, step[1], data, file=f)
 if name == "agy":
@@ -369,6 +371,45 @@ class FlowTest(unittest.TestCase):
         self.scenario([P, B, ["codex", ASTRA, "approve"]])
         self.cli("run", "--auto", "五小时窗口零额度审核")
         self.assertEqual(self.saved()[1]["history"][-1]["role"], "fallback")
+
+    def test_codex_empty_efforts_override_guesses_and_secondary_catalogs(self):
+        primary = [
+            {"slug":"gpt-5-empty", "supported_reasoning_levels":[], "reasoning_levels":["high"]},
+            {"slug":"gpt-6.2-sol", "supported_reasoning_levels":[]},
+            {"slug":"gpt-6-unknown", "supported_reasoning_levels":["future", None]},
+            {"slug":"gpt-6-missing"},
+            {"slug":"gpt-6-alt"},
+        ]
+        secondary = [
+            {"row":{"slug":"gpt-6.2-sol", "reasoning_levels":["ultra"]}},
+            {"row":{"slug":"gpt-5-empty", "reasoning_levels":["high"]}},
+            {"row":{"slug":"gpt-6-alt", "reasoning_levels":["minimal", {"effort":"high"}, "HIGH"]}},
+        ]
+        for name, models in (("models_cache.json", primary), ("opencodex-catalog.json", secondary)):
+            (self.project / name).write_text(json.dumps({"models":models}))
+        with patch.dict(os.environ, HOME=str(self.project), CODEX_HOME=str(self.project)):
+            discovered = discover_models()
+        families = symphony_families_for_role("plan", "codex:gpt-6.2-sol@max", discovered)
+        for slug in ("gpt-5-empty", "gpt-6.2-sol", "gpt-6-unknown"):
+            matches = [f.efforts for f in families if f.base_slug == slug]
+            self.assertEqual(matches, [("",)], slug)
+        by_slug = {f.base_slug: f for f in families}
+        self.assertIn("ultra", by_slug["gpt-6-missing"].efforts)
+        self.assertEqual(by_slug["gpt-6-alt"].efforts, ("", "minimal", "high"))
+
+    def test_tui_reset_stale_codex_effort(self):
+        import tui
+        routes = dict(PRESETS[0]["routes"], plan="codex:gpt-6.2-sol@max")
+        for levels in ([], ["low", "medium"]):
+            cache = {"models":[{"slug":"gpt-6.2-sol", "supported_reasoning_levels":levels}]}
+            with (self.subTest(levels=levels), patch("catalog._read_json", return_value=cache),
+                  patch.object(tui, "_RawMode"), patch.object(tui, "_InPlaceFrame") as frame,
+                  patch.object(tui, "_read_key_events", return_value=["TAB", "RIGHT", "ENTER"]),
+                  patch("sys.stdout")):
+                saved = []
+                tui.interactive_symphony_selector(self.project, BASE, routes, dict, saved.append)
+                self.assertIn("未列出", frame.return_value.draw.call_args.args[0])
+                self.assertEqual(saved[0]["plan"], "codex:gpt-6.2-sol")
 
     def test_reasoning_effort_and_standalone_claude_route(self):
         self.cli("configure", stdin="2\ncodex:gpt-6.2-sol@high\n3\nclaude:opus\n\n")

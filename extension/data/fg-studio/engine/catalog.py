@@ -31,7 +31,8 @@ class ModelEntry:
     note: str = ""
     recommended_for: tuple[str, ...] = ()
     supports_effort: bool = False
-    supported_efforts: tuple[str, ...] = ()
+    # None means no catalog declaration. An empty tuple permits only the CLI default.
+    supported_efforts: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,9 @@ class SymphonyFamily:
                 return effort if effort in self.efforts else self.default_effort
             return None
         if slug == self.base_slug:
+            # Keep a saved Codex override visible even if the catalog has since changed.
+            if backend == "codex":
+                return effort
             return effort if effort in self.efforts else ""
         return None
 
@@ -410,10 +414,12 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
-def _extract_efforts(row: dict) -> tuple[str, ...]:
-    raw = row.get("supported_reasoning_levels") or row.get("reasoning_levels")
+def _extract_efforts(row: dict) -> tuple[str, ...] | None:
+    raw = row.get("supported_reasoning_levels")
     if not isinstance(raw, list):
-        return ()
+        raw = row.get("reasoning_levels")
+    if not isinstance(raw, list):
+        return None
     found: list[str] = []
     for item in raw:
         val = item.get("effort") if isinstance(item, dict) else item
@@ -435,7 +441,9 @@ def discover_models(cache_dir: Path | None = None, *, refresh_agy: bool = False)
         Path.home() / ".opencodex" / "discovered-native-models.json",
     ):
         payload = _read_json(cache_path)
-        for item in payload.get("models", []):
+        if not isinstance(payload.get("models"), list):
+            continue
+        for item in payload["models"]:
             if not isinstance(item, dict):
                 continue
             row = item.get("row") if isinstance(item.get("row"), dict) else item
@@ -445,13 +453,13 @@ def discover_models(cache_dir: Path | None = None, *, refresh_agy: bool = False)
             route = f"codex:{slug}"
             efforts = _extract_efforts(row)
             if route in by_route:
-                if efforts and not by_route[route].supported_efforts:
-                    by_route[route] = replace(by_route[route], supports_effort=True, supported_efforts=efforts)
+                if efforts is not None and by_route[route].supported_efforts is None:
+                    by_route[route] = replace(by_route[route], supports_effort=bool(efforts), supported_efforts=efforts)
                 continue
             display = row.get("display_name") or slug
-            desc = (row.get("description") or "本机 Codex 已发现模型").strip()
+            desc = str(row.get("description") or "本机 Codex 已发现模型").strip()
             family = "gpt" if slug.startswith("gpt") else "other"
-            supports_effort = bool(efforts) or slug.startswith(("gpt-6", "gpt-5"))
+            supports_effort = bool(efforts) if efforts is not None else slug.startswith(("gpt-6", "gpt-5"))
             by_route[route] = ModelEntry(
                 route=route,
                 backend="codex",
@@ -532,7 +540,7 @@ def symphony_families_for_role(role: str, current_route: str, discovered: list[M
     for fam in SYMPHONY_FAMILIES:
         if fam.slug_by_effort is None:
             entry = by_route.get(f"{fam.backend}:{fam.base_slug}")
-            if entry and entry.supported_efforts:
+            if entry and entry.supported_efforts is not None:
                 effs = ("", *entry.supported_efforts)
                 default_eff = fam.default_effort if fam.default_effort in effs else ""
                 fam = replace(fam, efforts=effs, default_effort=default_eff)
@@ -545,7 +553,7 @@ def symphony_families_for_role(role: str, current_route: str, discovered: list[M
     for entry in discovered:
         if entry.route in covered_routes:
             continue
-        if entry.supported_efforts:
+        if entry.supported_efforts is not None:
             effs = ("", *entry.supported_efforts)
         elif entry.supports_effort:
             effs = ("", "low", "medium", "high", "xhigh", "max", "ultra")

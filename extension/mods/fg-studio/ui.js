@@ -57,9 +57,19 @@ export const stamp = at => {
   return (new Date().toDateString()===d.toDateString()?"":(d.getMonth()+1)+"/"+d.getDate()+" ")+pad(d.getHours())+":"+pad(d.getMinutes());
 };
 export const EFFORT_LABELS = {"":"默认",none:"无",minimal:"极低",low:"低",medium:"中",high:"高",xhigh:"极高",max:"Max",ultra:"Ultra",persistent:"Persist"};
-export const effortOf = (data,route) => family(data,route)?.choices.find(c=>c.route===route)?.effort || (route?.includes("@") ? route.split("@").pop() : "");
 export const presetName = (data,routes) => data?.presets?.find(p=>Object.keys(p.routes).every(k=>p.routes[k]===routes[k]))?.name.split(" ").slice(1).join(" ")||"自定义";
-export const family = (data,route) => data?.models?.find(m=>m.choices.some(c=>c.route===route));
+// A saved Codex effort can disappear from the catalog. Keep the model's current
+// choices available, including its unsuffixed default, without adding the old effort.
+export function family(data,route) {
+  const base=route?.startsWith("codex:")?route.split("@")[0]:route;
+  return data?.models?.find(m=>m.choices.some(c=>c.route===route||c.route===base));
+}
+export function effortLabel(data,route) {
+  const choice=family(data,route)?.choices.find(c=>c.route===route);
+  const effort=choice?.effort??route?.split("@")[1]??"";
+  const label=EFFORT_LABELS[effort]||effort;
+  return !choice&&effort?label+"（未列出）":label;
+}
 export const caption = (data,route) => family(data,route)?.title.split(" · ").pop() || route?.split(":").pop() || "请选择模型";
 
 export const LEADS=["codex","agy","claude","gemini"];
