@@ -238,6 +238,7 @@ export default class Studio extends View {
     this.load(id,c,!same||!this.data,{folder,id,draft,fresh,source:to.source||"",fromPage:this.page});
   }
   go(page,c) {
+    if(page!=="timers"&&(this.page==="timers"||this.timerForm?.inline))this.timerForm=null;
     this.page=page;this.role=null;this.cancelling=false;this.extras=false;
     if((page==="history"||page==="references")&&!this.pending) this.load(this.detail?.id||"",c);
     this.publish();c.notify();
@@ -287,6 +288,7 @@ export default class Studio extends View {
         if(!this.busy())this.stopping=false;
         const was=this.detail?.token;
         const changed=this.changeDetail(info.detail||null,{...target,folder:info.folder});
+        if(changed)this.timerForm=null;
         if(this.measuring)[this.scroll,this.measureScroll]=[this.measureScroll,this.scroll];
         if(!changed&&this.detail&&was!==this.detail.token&&this.detail.mode!=="team"){
           this.mode=this.detail.mode;this.route=this.detail.route;

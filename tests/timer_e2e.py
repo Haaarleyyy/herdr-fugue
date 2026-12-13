@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
     sys.path.insert(0, str(engine))
     import schedules
     import timer_agent
+    from aris_bridge import write
     from desktop import Workspace
     project = home / "模拟项目"
     project.mkdir()
@@ -26,7 +27,8 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
     cli.write_text("#!" + sys.executable + """
 import json, sys, time
 from pathlib import Path
-assert sys.argv[1] == "exec" and "read-only" in sys.argv and "模拟指令" in sys.stdin.read()
+prompt = sys.stdin.read()
+assert sys.argv[1] == "exec" and "read-only" in sys.argv and "模拟指令" in prompt and "之前的实验" in prompt
 time.sleep(1)
 Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(dict(status="ready",summary="模拟成功")))
 """)
@@ -45,7 +47,12 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(dict(status="ready"
         assert shutil.which("codex") == str(cli)
         path,spec=isolated(ws.data.parent,home)
         try:
-            result=schedules.change(ws,dict(op="create",rule=dict(kind="interval",minutes=1),
+            thread="chat-"+"a"*32
+            transcript=ws.state_file(thread)
+            transcript.parent.mkdir(parents=True)
+            write(transcript,dict(mode="ask",route="codex:default",task="测试",next="complete",
+                                  messages=[dict(role="user",text="之前的实验")]))
+            result=schedules.change(ws,dict(op="create",thread=thread,rule=dict(kind="interval",minutes=1),
                 task=dict(action="start",mode="ask",route="codex:default",text="模拟指令")),now=int(time.time())-61)
             assert not result["warning"],result
             print("Temporary launchd service ready. Waiting for a real minute tick.",flush=True)
@@ -54,7 +61,8 @@ Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(dict(status="ready"
                 jobs=ws.jobs()
                 if jobs and not jobs[0]["busy"]:
                     assert len(jobs)==1 and not jobs[0].get("error"),jobs
-                    assert ws.detail(jobs[0]["run"])["messages"][-1]["text"]=="模拟成功"
+                    assert jobs[0]["run"]==thread and len(ws.records())==1
+                    assert ws.detail(thread)["messages"][-1]["text"]=="模拟成功"
                     print("LAUNCHD TICK PASS",flush=True)
                     break
                 time.sleep(1)

@@ -174,6 +174,25 @@ activity(2,"DONE","mcp_agy-fast_fast_batch_search",{"queries":[{"pattern":"hidde
         self.assertEqual(msg["activity"]["rows"][0]["phase"],"error")
         self.assertNotIn("hidden", str(msg))
 
+    def test_public_progress_and_command_categories(self):
+        from activity import saved_activity
+        items = [
+            dict(type="agent_message", phase="commentary", text="正在核对实验日志。 token=HIDDEN"),
+            dict(type="agent_message", phase="final_answer", text="HIDDEN"),
+            dict(type="agent_message", text="HIDDEN"),
+            dict(type="reasoning", text="HIDDEN", summary="HIDDEN"),
+            dict(type="command_execution", command="/bin/zsh -lc 'ssh HIDDEN hostname'"),
+            dict(type="command_execution", command="rg HIDDEN"),
+            dict(type="command_execution", command="tail /HIDDEN/log"),
+            dict(type="command_execution", command="nvidia-smi", aggregated_output="HIDDEN"),
+        ]
+        (self.p/"stdout.log").write_text("".join(json.dumps(dict(type="item.completed",item=dict(item,id=i)))+"\n"
+                                                for i,item in enumerate(items)))
+        rows = saved_activity(self.p.resolve())["rows"]
+        self.assertEqual([r["kind"] for r in rows],["progress","remote","search","read","check"])
+        self.assertIn("正在核对实验日志", rows[0]["label"])
+        self.assertNotIn("HIDDEN", str(rows))
+
     def test_safe_bounded_activity(self):
         from activity import Activity, LIMIT, saved_activity
         event={"type":"item.started","item":{"type":"command_execution","id":"s","command":"echo TOPSECRET"}}

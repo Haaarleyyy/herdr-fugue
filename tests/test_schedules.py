@@ -86,6 +86,107 @@ class ScheduleTest(unittest.TestCase):
     def tick(self, delay):
         schedules.tick(self.store,Workspace,now=self.now+delay)
 
+    def transcript(self):
+        run = "chat-" + uuid4().hex
+        path = self.ws.state_file(run)
+        path.parent.mkdir(parents=True)
+        write(path, dict(mode="ask", next="complete", route="codex:default", task="迁移过来的实验",
+                         messages=[dict(role="user", text="实验标记 abc123"),
+                                   dict(role="ask", route="codex:default", text="进度 20%")]))
+        return run, path
+
+    def test_two_ticks_continue_same_imported_chat(self):
+        run, path = self.transcript()
+        item = self.create(thread=run)
+        self.assertEqual(self.ws.snapshot(run, False)["detail"]["timers"][0]["id"], item["id"])
+        self.assertEqual(item["anchor"], 2)
+        self.assertNotIn("abc123", self.file.read_text())
+        self.assertNotIn("token", self.file.read_text())
+        updated = read(path)
+        updated["messages"].append(dict(role="user", text="改为查看实验 B"))
+        write(path, updated)
+        (self.project/"scenario.json").write_text(json.dumps([["codex","default","ready","最新读数 53%"],
+                                                              ["codex","default","ready","最新读数 70%"]]))
+        self.tick(60)
+        self.wait()
+        self.tick(120)
+        self.wait()
+        self.assertEqual([r["id"] for r in self.ws.records()], [run])
+        messages = self.ws.detail(run)["messages"]
+        self.assertEqual([m["text"] for m in messages[-4:]], ["每日检查","最新读数 53%","每日检查","最新读数 70%"])
+        self.assertTrue(messages[-2]["scheduledAt"])
+        prompts = [p.read_text() for p in path.parent.glob("*/prompt.txt")]
+        self.assertEqual(len(prompts), 2)
+        for prompt in prompts:
+            self.assertIn("实验标记 abc123", prompt)
+            self.assertIn("改为查看实验 B", prompt)
+            self.assertNotIn("status=schedule", prompt)
+        self.assertTrue(any("最新读数 53%" in p for p in prompts))
+        # A later manual job cannot replace either scheduled result.
+        write(self.ws.job, dict(jobs=[dict(run=run, key="manual", error="新错误", busy=False)]))
+        events = self.change("list")[0]["history"]
+        self.assertEqual(len(events), 2)
+        for event in events:
+            self.assertEqual(event["runs"], [dict(id=run, stage="complete", error="")])
+
+    def test_thread_isolation_waiting_trash_and_consent(self):
+        run, path = self.transcript()
+        other, _ = self.transcript()
+        for bad in ["", "../other", True, "chat-"+uuid4().hex]:
+            with self.assertRaises(ValueError):
+                self.create(thread=bad)
+        for invalid in [dict(self.task, mode="edit"),dict(self.task,token="old"),
+                        dict(self.task,delegates=["agy:default"]),dict(self.task,action="reply")]:
+            with self.assertRaises(ValueError):
+                self.create(invalid, thread=run)
+        item = self.create(thread=run)
+        self.assertFalse(schedules.chat_plans(self.ws, other))
+        with self.assertRaises(ValueError):
+            self.change("delete",id=item["id"],thread=other)
+        state = read(path)
+        write(path,dict(state,next="input",pending_question={"id":"wait"}))
+        self.tick(60)
+        self.assertEqual(self.change("list")[0]["skipped"],self.now+60)
+        self.assertFalse(self.workers)
+        write(path,state)
+        with patch.object(self.ws,"jobs",return_value=[dict(busy=True,run=run)]):
+            with self.assertRaisesRegex(ValueError,"尚未结束"):
+                self.change("run", id=item["id"])
+        self.ws.edit_trash("trash",run+":"+self.ws.preview(run)["signature"])
+        self.tick(120)
+        self.assertEqual(self.change("list")[0]["state"],"paused")
+        self.assertFalse(self.workers)
+        self.assertEqual(read(path),state)
+
+    def test_long_chat_retains_experiment_and_does_not_switch_mode(self):
+        run,path = self.transcript()
+        state = read(path)
+        state["messages"][-1]["text"] = "测" * 31000 + "建计划时的最新结论"
+        write(path,state)
+        self.create(dict(self.task,mode="edit",route="codex:gpt-6.2-sol"),thread=run,allowWrite=True)
+        state["messages"].append(dict(role="user",text="后续补充"))
+        write(path,state)
+        (self.project/"scenario.json").write_text(json.dumps([["codex","gpt-6.2-sol","done"]]))
+        self.tick(60)
+        self.wait()
+        prompt = next(path.parent.glob("*/prompt.txt")).read_text()
+        for key in ("实验标记 abc123","建计划时的最新结论","后续补充"):
+            self.assertIn(key,prompt)
+        detail = self.ws.detail(run)
+        self.assertEqual(detail["messages"][-1]["route"],"codex:gpt-6.2-sol")
+        self.assertEqual(detail["route"],"codex:default")
+        self.assertEqual(detail["mode"],"ask")
+
+    def test_model_can_only_propose(self):
+        run, path = self.transcript()
+        (self.project/"scenario.json").write_text(json.dumps([["codex","default","schedule","每隔60分钟检查训练"]]))
+        self.ws.launch(dict(self.task, action="reply", id=run, token=self.ws.detail(run)["token"],
+                            text="这次训练帮我一小时盯一回"))
+        self.wait()
+        self.assertEqual(read(path)["messages"][-1]["proposal"],"每隔60分钟检查训练")
+        self.assertFalse(self.file.exists())
+        timer_agent.ensure.assert_not_called()
+
     def test_real_tick_and_coalescing(self):
         item = self.create()
         self.tick(59)

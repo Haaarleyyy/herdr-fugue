@@ -2,10 +2,11 @@ import { roster, dispatchBoard } from "./dispatch.js";
 import { orchestraRoster, orchestraBoard } from "./orchestra.js";
 import { questionPanel } from "./question.js";
 import { activityPanel } from "./activity.js";
+import { timerReview, timerBar } from "./schedules.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, Textarea } from "gpui-base";
 import { theme, run, notify } from "herdr";
-import { AGENTS,agentPicker,MODES, ROLES, PHASE, line, glyph, provider, clickable, button, gap, logo, scroll, threadView, elapsed, leaf, presetName, caption, family, effortLabel } from "./ui.js";
+import { AGENTS,agentPicker,MODES, ROLES, PHASE, line, glyph, provider, clickable, button, gap, logo, scroll, threadView, elapsed, leaf, presetName, caption, family, effortLabel, stamp } from "./ui.js";
 
 const starters=[
   ["book","了解项目","ask","请梳理这个项目的用途、目录结构和启动方式，指出最值得先读的三个文件。"],
@@ -25,8 +26,9 @@ function message(d,m,i) {
   const t=theme(), user=m.role==="user";
   const copy=button("copy"+i,"","copy",c=>{c.write_to_clipboard(m.text);notify({title:"已复制",timeout:1300});},{tip:"复制消息",i:13,h:24});
   if(user)return h_flex().justify_end().w_full().items_center().gap(4).flex_none().child(copy)
-    .child(div().rounded(15).bg(t.chrome).max_w(Math.max(160,Math.min(590,d.w-125))).px(15).py(11)
-      .text_size(14).line_height("22px").child(m.text));
+    .child(v_flex().rounded(15).bg(t.chrome).max_w(Math.max(160,Math.min(590,d.w-125))).px(15).py(11)
+      .when(!!m.scheduledAt,e=>e.child(line("定时执行 · "+stamp(m.scheduledAt),11.5,t.accent)))
+      .child(div().text_size(14).line_height("22px").child(m.text)));
   const n=d.detail.messages.slice(0,i+1).filter(x=>x.role==="plan").length;
   const role=(ROLES[m.role]||"回复")+(m.role==="plan"?"  ·  第 "+n+" 版":"");
   const tag=({approved:"已确认",automatic:"自动实施",feedback:"已修订",cancelled:"已取消"})[m.decision];
@@ -79,7 +81,7 @@ function composerAction(d) {
   return v.mode==="team"||v.mode==="orchestra"||d.mode==="team"?"follow":"reply";
 }
 function canSend(d) {
-  return d.page==="chat"&&!!d.data&&!d.pending&&!d.loading&&!d.busy()&&!!d.input.value().trim()
+  return d.page==="chat"&&!d.timerForm?.inline&&!!d.data&&!d.pending&&!d.loading&&!d.busy()&&!!d.input.value().trim()
     &&(!d.parallel||d.parallel.length>=2)
     &&(!d.dispatch||d.dispatch.length>0&&!d.missing().length&&d.data.core!==false)
     &&(d.mode!=="orchestra"||!!d.orchestra&&!d.missing().length);
@@ -110,6 +112,7 @@ export function initComposer(d) {
 }
 function composer(d) {
   const action=composerAction(d);
+  if(d.timerForm?.inline&&d.timerForm.thread===d.detail?.id)return timerReview(d);
   const t=theme(),feedback=action==="feedback",team=d.mode==="team",orch=d.mode==="orchestra",narrow=d.w<565, tiny=d.w<420;
   const name=team?presetName(d.data,d.routes):"";
   const multi=!!d.parallel;
@@ -118,6 +121,7 @@ function composer(d) {
   const solo=!!d.detail&&!team&&!orch&&action==="reply";
   const send=feedback?"发送意见":["follow","reply"].includes(action)?"继续对话":"发送任务";
   return v_flex().flex_none().w_full().gap(6)
+    .when(action==="reply"&&!!(d.detail?.timers?.length||d.detail?.messages.at(-1)?.proposal),el=>el.child(timerBar(d)))
     .when(feedback,el=>el.child(gate(d)))
     .when((team||orch)&&!feedback&&(!!d.refs?.length||handoff),el=>el.child(h_flex().flex_wrap().gap(5).items_center()
       .when(handoff,x=>x.child(line("将当前对话交给协作",12,t.muted).pl(7)))

@@ -301,6 +301,7 @@ class Workspace:
         if run:
             try:
                 result["detail"] = self.detail(run, hidden)
+                result["detail"]["timers"] = schedules.chat_plans(self, run)
             except (OSError, ValueError, AttributeError, KeyError, TypeError):
                 notices.append("上次对话已移动或无法读取，可以新建对话或选择其他记录。")
         if full:
@@ -428,6 +429,18 @@ class Workspace:
                     if levels is not None and effort not in levels:
                         raise ValueError(f"Codex 的 {slug} 当前未列出 {effort} 强度，请在模型配置中选择「默认」或其他可用档位。")
 
+    def scheduled_chat(self, run, jobs):
+        if not isinstance(run, str) or not run.startswith("chat-") or run in self.hidden():
+            raise ValueError("原对话不可用或已移到回收站，计划已停止")
+        state = read(self.state_file(run), {})
+        if (state.get("mode") not in ("ask", "edit") or state.get("dispatch")
+                or not state.get("messages") or state.get("next") == "cancelled"):
+            raise ValueError("原对话不可用，请在普通单模型对话中重新创建计划")
+        if (state.get("next") != "complete" or state.get("pending_question")
+                or any(j.get("busy") and run in (j.get("run"), j.get("source")) for j in jobs)):
+            return None
+        return state
+
     def launch(self, req, *, schedule=None):
         if req["action"] not in {"start", "reply", "follow", "resume", "dispatch", *DECISIONS, *questions.RESPONSES}:
             raise ValueError("未知操作")
@@ -455,6 +468,12 @@ class Workspace:
                 raise ValueError("项目正在更新，请稍后重试") from None
             if req["action"] != "start" and req["id"] in self.hidden():
                 raise ValueError("对话已移到回收站，请先恢复")
+            if schedule and req["action"] == "reply":
+                # Read the current turn under the same lock as manual sends.
+                state = self.scheduled_chat(req["id"], rows)
+                if state is None:
+                    raise ValueError("对话状态已改变，请处理后恢复计划")
+                req["token"] = version(state)
             mode = req["mode"]
             source = req.get("id") if req["action"] != "start" else None
             # Different drafts can submit the same question. A second launch
@@ -704,6 +723,9 @@ class Worker:
         file = ws.state_file(run)
         state = read(file)
         self.validate_current(state)
+        scheduled_reply = self.job.get("schedule") and req["action"] == "reply"
+        if scheduled_reply:
+            previous_mode, previous_route = state["mode"], state["route"]
         if (state["next"] == "complete") != (req["action"] == "reply"):
             raise ValueError("当前阶段不支持这个操作")
         grant = ""
@@ -722,15 +744,30 @@ class Worker:
                 write(file,state)
                 return
         elif not new and req["action"] != "resume":
-            state["messages"].append(dict(role="user", text=self.text))
+            message = dict(role="user", text=self.text)
+            if scheduled_reply:
+                message["scheduledAt"] = self.job["at"]
+            state["messages"].append(message)
         else:
             mode = state["mode"]
         role = "plan" if mode == "ask" else "build"
         state.update(next=role, mode=mode, route=route)
         write(file, state)
         self.bind(run)
-        previous = "\n".join(("用户" if m["role"] == "user" else "助手") + "：" + m["text"]
-                             for m in state["messages"][:-1])[-30000:]
+        turns = [("用户" if m["role"] == "user" else "助手") + "：" + m["text"]
+                 for m in state["messages"][:-1]]
+        previous = "\n".join(turns)
+        # A long series of checks must not push the experiment description
+        # out of the context window. Store an index, never a copied transcript.
+        anchor = req.get("anchor") if self.job.get("schedule") else None
+        if anchor and len(previous) > 30000:
+            original = "\n".join(turns[:anchor])
+            if len(original) > 12000:
+                original = original[:3000] + "\n…\n" + original[-9000:]
+            recent = "\n".join(turns[anchor:])[-(30000-len(original)):]
+            previous = original + "\n…之后的对话…\n" + recent
+        else:
+            previous = previous[-30000:]
         rule = ("只读回答，不执行任何写入操作。" if mode == "ask" else
                 "按最新要求完成修改并验证，保留用户原有更改。说明结果、相关文件与未验证的部分。")
         verdict = "ready" if mode == "ask" else "done"
@@ -740,6 +777,20 @@ class Worker:
             statuses.extend(questions.QUESTIONS)
             output = ("完成用 done。只输出 JSON。先核对工作区，保留进度，不重复执行已做的操作。"
                       + questions.RULES + questions.WRITE_RULES + grant)
+        if self.job.get("schedule"):
+            rule += "这是赋格定时触发的一次执行，结合最新对话汇报本次进展，不另设计划，不沿用历史授权。"
+        elif req["action"] in ("start", "reply", "follow") and not req.get("batch"):
+            # Let the model normalize free-form requests that the fast local
+            # parser missed. The only effect is a user-reviewable proposal.
+            statuses.append("schedule")
+            plans = [dict(name=p["name"], rule=p["rule"], state=p["state"])
+                     for p in schedules.chat_plans(ws, run)]
+            output += ("\n赋格支持本对话内的定时任务。仅当用户最新消息明确要求创建或管理定时工作时，改用 status=schedule，"
+                       "summary 仅填规范化的一句中文计划，例如「每隔60分钟检查实验进度」「每天 09:00 汇报异常」"
+                       "「每周一 08:30 复查结果」。也可填写「暂停定时任务」「恢复定时任务」「取消定时任务」"
+                       "「把定时任务改为每隔30分钟」。仅建议，等待用户在赋格中确认，禁止声称已经执行或自行安装计时器。"
+                       "普通提问或条件不全时正常回答。当前对话的计划（仅供参考）："
+                       + json.dumps(plans, ensure_ascii=False))
         prompt = (f"你是本地项目助手。{rule}\n{state.get('prior_context', '')}之前的对话（供参考）：\n{previous}\n"
                   f"用户最新消息：\n{state['messages'][-1]['text']}\n"
                   f"{output}")
@@ -747,12 +798,18 @@ class Worker:
         attempt.mkdir()
         self.start_stage(role, route, attempt=attempt)
         result = invoke(route, role, ws.project, attempt, prompt, statuses, on_tick=self.tick)
-        state["messages"].append(dict(role=mode, route=route, text=result["summary"],
-                                      activity=saved_activity(attempt)))
+        response = dict(role=mode, route=route, text=result["summary"], activity=saved_activity(attempt))
+        if result["status"] == "schedule":
+            response.update(proposal=result["summary"], text="请核对定时任务建议，确认后才会生效。\n\n" + result["summary"])
+        state["messages"].append(response)
         if result["status"] in questions.QUESTIONS:
             state.update(next="input", pending_question=questions.pending(result, role, route))
         else:
             state["next"] = "complete"
+            if scheduled_reply:
+                # A background check must not silently change the human's
+                # selected provider or enable editing on their next message.
+                state.update(mode=previous_mode, route=previous_route)
         write(file, state)
 
     def run(self):
@@ -787,6 +844,7 @@ class Worker:
             if self.tracker:
                 self.tracker.poll(finished=True)
                 self.job["activity"] = self.tracker.public(finished=True)
+            stage = None
             try:
                 if self.job.get("run"):
                     stage = read(ws.state_file(self.job["run"]), {}).get("next")
@@ -796,6 +854,11 @@ class Worker:
             except (OSError, ValueError, AttributeError):
                 pass
             self.update(busy=False, queued=False, finished=int(time.time()))
+            if self.job.get("schedule") and req["action"] == "reply":
+                try:
+                    schedules.finish(ws, self.job, stage or "missing")
+                except (OSError, ValueError, KeyError):
+                    pass  # A history write must not undo a completed reply.
             ws.lease(self.job["key"]).unlink(missing_ok=True)
 
 

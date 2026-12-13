@@ -2,7 +2,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { theme, notify, writeTextFile } from "herdr";
-import { button, line, gap, scroll, leaf, MODES, PHASE, AGENTS } from "./ui.js";
+import { button, line, gap, scroll, leaf, MODES, PHASE, AGENTS, caption, effortLabel } from "./ui.js";
 
 const kinds={daily:"每天",weekdays:"工作日",weekly:"每周",interval:"按间隔",once:"仅一次"};
 const days="一二三四五六日";
@@ -20,14 +20,18 @@ function number(s){
   const [a,b]=s.split("十");
   return (a?digit(a):1)*10+(b?digit(b):0);
 }
+function instruction(raw){
+  return raw.trim().replace(/^(?:(?:请|麻烦|以后|从现在开始|你能不能|能不能|帮我|给我|为我|替我|在这个对话里)[\s，,]*)+/,"");
+}
 export function parseSchedule(raw,now=new Date()){
-  const s=raw.trim().replace(/^(?:请)?(?:以后|从现在开始)?(?:请|帮我|请帮我)?\s*/,"")
-    .replace(/^(?:设置|创建|新建|添加|开启)(?:一个|个)?定时任务[\s，,：:]*/,"")
-    .replace(/^每(?:隔)?半小时/,"每30分钟");
-  const interval=s.match(/^每(?:隔)?\s*([\d零一二两三四五六七八九十]+)\s*(分钟|小时|天)/);
+  const s=instruction(raw)
+    .replace(/^(?:设置|设|创建|建|新建|添加|增加|加|开启|开|安排)(?:一下)?\s*(?:一个|个|一条|条)?\s*定时(?:任务|计划|提醒)[\s，,：:]*/,"")
+    .replace(/^每(?:隔)?\s*半(?:个)?小时/,"每30分钟")
+    .replace(/^每(?:隔)?\s*(?:个)?(小时|分钟)/,"每1$1");
+  const interval=s.match(/^每(?:隔)?\s*([\d零一二两三四五六七八九十]+)\s*个?\s*(半小时|分钟|小时|天)/);
   const body=m=>s.slice(m[0].length).replace(/^[\s，,、:：]+/,"");
   if(interval){
-    const minutes=number(interval[1])*({"分钟":1,"小时":60,"天":1440})[interval[2]];
+    const minutes=number(interval[1])*({"分钟":1,"小时":60,"半小时":60,"天":1440})[interval[2]]+(interval[2]==="半小时"?30:0);
     return {kind:"interval",minutes,text:body(interval)};
   }
   const m=s.match(/^(每天|每日|每个工作日|工作日|每周[一二三四五六日天]|今天|明天|后天|\d{4}-\d{2}-\d{2})\s*(早上|上午|中午|下午|傍晚|晚上|凌晨)?\s*([\d零一二两三四五六七八九十]+)(?:[:：](\d{2})|[点時时](半|[\d零一二三四五六七八九十]+分)?)/);
@@ -44,6 +48,20 @@ export function parseSchedule(raw,now=new Date()){
   return {...rule,kind:"once",date:delta<0?m[1]:date(target)};
 }
 
+// Only target this chat. A project-wide plan or a second matching plan must
+// never be changed just because the user says "暂停这个任务".
+function control(raw){
+  const text=instruction(raw).replace(/[。！!]+$/,"").trim();
+  const m=text.match(/^(暂停|停止|恢复|继续|取消|删除|查看|列出)(?:一下)?(?:当前对话的|本对话的|这个|这条|刚才的)?定时(?:任务|计划|提醒)$/);
+  if(m)return {op:({暂停:"pause",停止:"pause",恢复:"resume",继续:"resume",取消:"delete",删除:"delete",查看:"list",列出:"list"})[m[1]]};
+  const edit=text.match(/^(?:把|将)?(?:当前对话的|本对话的|这个|这条|刚才的)?(?:定时(?:任务|计划|提醒)|巡检频率)?(?:调整|修改|改)(?:为|成|到)\s*(.+)$/);
+  if(edit){
+    const rule=parseSchedule(edit[1]);
+    if(rule&&/^(?:一次|执行一次|运行一次|检查一次)?$/.test(rule.text))return {op:"edit",rule};
+  }
+  return null;
+}
+
 export function initTimers(d){
   d.timerEpoch=0;d.timerFields={};
   for(const [key,placeholder] of Object.entries({name:"名称（选填）",date:"YYYY-MM-DD",time:"08:00",minutes:"分钟",text:"每次要执行的任务"})){
@@ -52,16 +70,17 @@ export function initTimers(d){
     d.timerFields[key]=f;
   }
 }
-function form(d,task,rule={},edit="",action="",name=""){
+function form(d,task,rule={},edit="",action="",name="",thread=""){
   const tomorrow=new Date();
   tomorrow.setDate(tomorrow.getDate()+1);
-  d.timerForm={task,kind:rule.kind||"daily",day:rule.day??0,edit,action,allowWrite:false};
+  d.timerForm={task,kind:rule.kind||"daily",day:rule.day??0,edit,action,thread,allowWrite:false};
   d.timerError="";d.timerConfirm="";
   const values={name,time:rule.time??"08:00",date:rule.date||date(tomorrow),minutes:String(rule.minutes??30),text:task.text};
   for(const [k,v] of Object.entries(values))d.timerFields[k].set_value(v);
 }
-export function openTimers(d,c){
+export function openTimers(d,c,thread=""){
   if(!d.data||d.pending||d.loading)return;
+  d.timerThread=thread;
   d.timerForm=null;d.timerError="";d.timerConfirm="";d.timerOpen="";
   d.timerItems=null;d.timerWarning="";d.go("timers",c);refreshTimers(d,c);
 }
@@ -74,6 +93,18 @@ function repeatTask(d){
   return task;
 }
 export function offerTimer(d,c,req,action,explicit){
+  const thread=action==="reply"&&d.detail?.stage==="complete"&&!d.detail.dispatch?d.detail.id:"";
+  const command=thread&&d.page==="chat"&&control(d.input.value());
+  if(command){
+    const items=d.detail.timers||[],item=items[0],op=command.op;
+    if(op==="list"||items.length!==1||op==="resume"&&item.state!=="paused"||op==="pause"&&item.state!=="active"){
+      openTimers(d,c,thread);
+      return true;
+    }
+    form(d,item.task,command.rule||item.rule,item.id,action,item.name,thread);
+    review(d,op);
+    return true;
+  }
   const parsed=parseSchedule(d.input.value());
   if(!parsed&&!explicit)return false;
   const text=parsed?parsed.text:d.input.value().trim();
@@ -85,12 +116,23 @@ export function offerTimer(d,c,req,action,explicit){
     for(const k of keys)if(req[k]!==undefined)task[k]=req[k];
   }
   task.text=(repeat?task.text:text)+(d.files.length?"\n\n参考本机文件：\n"+d.files.join("\n"):"");
-  openTimers(d,c);
-  form(d,task,parsed||{},"",parsed&&!explicit?action:"");
+  const inline=thread&&parsed&&parsed.text&&!explicit&&d.page==="chat";
+  if(!inline)openTimers(d,c);
+  form(d,task,parsed||{},"",parsed&&!explicit?action:"","",thread);
+  if(inline)review(d,"create");
   return true;
+}
+function review(d,op){
+  const f=d.timerForm;
+  f.inline=true;f.op=op;f.original=d.input.value();f.files=[...d.files];f.origin=f.thread;
+  if(op==="create"&&f.task.mode==="edit"&&/^(?:帮我|请)?(?:检查|查看|查询|汇报|监控|看看|观察|跟踪|巡检)/.test(f.task.text)){
+    f.canEdit=true;f.task.mode="ask";
+  }
+  d.extras=false;
 }
 function update(d,result){
   d.timerItems=result.items||[];d.timerWarning=result.warning||"";
+  if(d.detail)d.detail.timers=d.timerItems.filter(i=>i.thread===d.detail.id&&i.state!=="finished");
 }
 export function refreshTimers(d,c){
   if(d.page!=="timers"||d.pending||d.timerForm)return;
@@ -98,14 +140,14 @@ export function refreshTimers(d,c){
   c.spawn(async ctx=>{
     try{
       const result=await d.bridge("schedules","",folder);
-      if(d.folder===folder&&epoch===d.timerEpoch)update(d,result);
+      if(d.folder===folder&&epoch===d.timerEpoch&&d.page==="timers")update(d,result);
     }catch(e){if(epoch===d.timerEpoch)d.timerError=String(e.message||e);}
     finally{ctx.notify();}
   });
 }
 function change(d,c,op,props){
   if(d.pending||d.loading)return;
-  const folder=d.folder,nonce=d.data.nonce,path=d.data.data;
+  const folder=d.folder,nonce=d.data.nonce,path=d.data.data,f=d.timerForm;
   d.pending=true;d.timerEpoch++;d.timerError="";
   c.spawn(async ctx=>{
     try{
@@ -113,6 +155,14 @@ function change(d,c,op,props){
       const result=await d.bridge("request",nonce,folder);
       if(d.folder!==folder)return;
       update(d,result);d.timerForm=null;d.timerConfirm="";
+      if(f?.original&&f.origin===d.detail?.id){
+        if(d.input.value()===f.original&&JSON.stringify(d.files)===JSON.stringify(f.files)){
+          d.input.set_value("");d.files=[];
+        }
+        d.go("chat",ctx);
+        if(result.warning)d.error=result.warning;
+        if(["pause","resume","delete"].includes(op))notify({title:({pause:"定时任务已暂停",resume:"定时任务已恢复",delete:"已删除计划，保留对话"})[op]});
+      }
       if(op==="create"||op==="edit")notify({title:"定时任务已启用",body:"下次执行  "+when(result.items.find(i=>!props.id||i.id===props.id).next)});
       if(op==="run"){d.timerOpen=props.id;d.load(d.detail?.id||"",ctx);}
     }catch(e){d.timerError=String(e.message||e).slice(0,350);}
@@ -139,22 +189,82 @@ function describe(t){
   return MODES[t.mode]+"  ·  "+agent(t.route);
 }
 function ruleLabel(r){
+  if(r.kind==="interval"&&r.minutes>0&&r.minutes%60===0)return r.minutes===60?"每小时":"每 "+r.minutes/60+" 小时";
   if(r.kind==="interval")return "每 "+r.minutes+" 分钟";
   return (r.kind==="once"?r.date:r.kind==="weekly"?"每周"+days[r.day]:kinds[r.kind])+" "+r.time;
+}
+function formRule(d){
+  const f=d.timerForm,k=f.kind,value=key=>d.timerFields[key].value().trim();
+  const rule=k==="interval"?{kind:k,minutes:Number(value("minutes"))}:{kind:k,time:value("time")};
+  if(k==="weekly")rule.day=f.day;
+  if(k==="once")rule.date=value("date");
+  return rule;
+}
+function saveForm(d,c){
+  const f=d.timerForm,rule=formRule(d),name=d.timerFields.name.value().trim(),text=d.timerFields.text.value().trim();
+  const props={rule,name,allowWrite:f.allowWrite};
+  if(f.thread)props.thread=f.thread;
+  if(f.edit)change(d,c,"edit",{...props,id:f.edit,text});
+  else change(d,c,"create",{...props,task:{...f.task,text}});
+}
+function dismiss(d){
+  d.timerForm=null;d.timerError="";
+}
+function sendPlain(d,c){
+  const action=d.timerForm.action;
+  dismiss(d);d.go("chat",c);d.request(action,c,"plain");
+}
+const consent=(f)=>button("timer-consent","允许无人值守时修改项目文件",f.allowWrite?"circle-check":"square",()=>f.allowWrite=!f.allowWrite,{color:"#B97717",on:f.allowWrite});
+
+// Replace the composer with a small confirmation, leaving the transcript in
+// place. No provider call or background job is needed to preview a time.
+export function timerReview(d){
+  const t=theme(),f=d.timerForm,op=f.op,save=op==="create"||op==="edit";
+  const need=save&&writes(f.task),busy=d.pending||d.loading||d.busy();
+  const label=({create:"确认创建",edit:"确认修改",pause:"确认暂停",resume:"确认恢复",delete:"确认删除"})[op];
+  const submit=c=>save?saveForm(d,c):change(d,c,op,{thread:f.thread,id:f.edit});
+  return panel().gap(6)
+    .child(row().child(line(ruleLabel(formRule(d))+"  ·  当前对话",14,t.accent).font_semibold())
+      .child(gap()).child(line(caption(d.data,f.task.route).split("@")[0]+" · "+effortLabel(d.data,f.task.route),12,t.muted).flex_initial().tooltip(f.task.route)))
+    .child(line(f.task.text.replace(/\s+/g," "),13).tooltip(f.task.text))
+    .child(note(op==="delete"?"仅删除计划，保留对话和已有结果。":op==="pause"?"暂停后不再触发，不影响已启动的运行。":
+      "到点后在这里继续，使用最近的聊天记录和模型额度。"+(writes(f.task)?"可修改项目文件。":"只读检查。"),writes(f.task)?"#B97717":t.muted))
+    .when(need,e=>e.child(consent(f)))
+    .when(!!d.timerError,e=>e.child(note(d.timerError,"#CB603B")))
+    .child(row().child(button("timer-cancel","返回输入",null,()=>dismiss(d),{off:d.pending}))
+      .child(button("timer-message","只发送原消息",null,c=>sendPlain(d,c),{off:busy}))
+      .child(gap())
+      .when(save,e=>e.child(button("timer-adjust","调整",null,c=>{f.inline=false;d.timerThread="";d.go("timers",c);},{border:true,off:busy})))
+      .child(button("timer-save",label,op==="delete"?null:"check",submit,{strong:op!=="delete",danger:op==="delete",off:busy||need&&!f.allowWrite})));
+}
+export function timerBar(d){
+  const items=d.detail?.timers||[],first=items[0];
+  const proposal=d.detail?.messages.at(-1)?.proposal;
+  const active=items.filter(i=>i.state==="active");
+  const label=items.length>1?"本对话 "+items.length+" 个计划 · "+active.length+" 个已启用":
+    first?ruleLabel(first.rule)+(first.next?" · 下次 "+when(first.next):" · 已暂停"):"";
+  return row()
+    .when(!!first,x=>x.child(button("thread-timers",label,"calendar",c=>openTimers(d,c,d.detail.id),
+      {h:26,color:active.length?theme().accent:theme().muted,tip:"管理当前对话的定时任务"})))
+    .when(!!proposal,x=>x.child(button("timer-proposal","核对计划","calendar",c=>{
+      d.input.set_value(proposal);
+      d.request("reply",c,parseSchedule(proposal)?"send":"schedule");
+    },{border:true,h:26,off:d.pending||d.loading||!!d.input.value()||!!d.files.length})));
 }
 function editor(d){
   const t=theme(),f=d.timerForm,k=f.kind,task=f.task,need=writes(task);
   const value=key=>d.timerFields[key].value().trim();
-  const save=c=>{
-    const rule=k==="interval"?{kind:k,minutes:Number(value("minutes"))}:{kind:k,time:value("time")};
-    if(k==="weekly")rule.day=f.day;
-    if(k==="once")rule.date=value("date");
-    if(f.edit)change(d,c,"edit",{id:f.edit,rule,name:value("name"),text:value("text"),allowWrite:f.allowWrite});
-    else change(d,c,"create",{rule,task:{...task,text:value("text")},name:value("name"),allowWrite:f.allowWrite});
-  };
+  const thread=!f.edit&&d.detail?.stage==="complete"&&!d.detail.dispatch&&["ask","edit"].includes(d.detail.mode)
+    &&["ask","edit"].includes(task.mode)&&!task.delegates&&!task.parallel&&d.detail.id;
   return panel()
     .child(line(f.edit?"编辑定时任务":f.action?"已识别时间，请核对任务":"新建定时任务",16).font_semibold())
     .child(note(describe(task),t.accent))
+    .when(!!f.canEdit,e=>e.child(button("timer-mode",need?"切换为只读问答":"切换为直接修改",null,()=>{
+      f.allowWrite=false;task.mode=need?"ask":"edit";
+    },{border:true})))
+    .when(!!thread,e=>e.child(row()
+      .child(button("timer-thread","在当前对话继续",null,()=>f.thread=thread,{on:!!f.thread,border:!f.thread}))
+      .child(button("timer-independent","每次新建对话",null,()=>f.thread="",{on:!f.thread,border:!!f.thread}))))
     .child(field(d,"name")).child(field(d,"text"))
     .when(!!task.refs?.length,e=>e.child(note("引用 "+task.refs.length+" 段对话")))
     .child(row().children(Object.entries(kinds).map(([key,label])=>button("freq-"+key,label,null,()=>f.kind=key,{on:key===k,border:key!==k}))))
@@ -162,12 +272,12 @@ function editor(d){
     .child(row().when(k==="interval",e=>e.child(line("每")).child(field(d,"minutes",90)).child(line("分钟运行一次")))
       .when(k==="once",e=>e.child(field(d,"date",132)))
       .when(k!=="interval",e=>e.child(field(d,"time",86)).child(line("本机时间 · 24 小时制",12,t.muted))))
-    .child(note("每次新建独立对话，使用所选客户端的额度。保存后启用 macOS 后台服务，退出 Herdr 后仍可执行。"))
-    .when(!!d.detail&&!f.edit,e=>e.child(note("仅执行上方任务，原对话的上下文和授权不会自动带入。")))
-    .when(need,e=>e.child(button("timer-consent","允许无人值守时修改项目文件",f.allowWrite?"circle-check":"square",()=>f.allowWrite=!f.allowWrite,{color:"#B97717",on:f.allowWrite})))
-    .child(row().child(button("timer-cancel","取消",null,c=>{d.timerForm=null;d.timerError="";refreshTimers(d,c);},{off:d.pending}))
-      .when(!!f.action,e=>e.child(button("timer-message","只发送原消息",null,c=>{d.go("chat",c);d.request(f.action,c,"plain");},{off:d.pending||d.loading})))
-      .child(gap()).child(button("timer-save",f.edit?"修改并启用":"确认创建","check",save,{strong:true,off:d.pending||d.loading||!value("text")||need&&!f.allowWrite})));
+    .child(note(f.thread?"在原对话继续，带入最近的聊天记录，不继承历史授权。":"每次新建独立对话，不自动带入聊天记录或历史授权。"))
+    .child(note("使用所选客户端的额度。保存后启用 macOS 后台服务，退出 Herdr 后仍可执行。"))
+    .when(need,e=>e.child(consent(f)))
+    .child(row().child(button("timer-cancel","取消",null,c=>{dismiss(d);if(f.original)d.go("chat",c);else refreshTimers(d,c);},{off:d.pending}))
+      .when(!!f.action,e=>e.child(button("timer-message","只发送原消息",null,c=>sendPlain(d,c),{off:d.pending||d.loading})))
+      .child(gap()).child(button("timer-save",f.edit?"修改并启用":"确认创建","check",c=>saveForm(d,c),{strong:true,off:d.pending||d.loading||!value("text")||need&&!f.allowWrite})));
 }
 function historyRow(d,event,id){
   const stages={...PHASE,running:"运行中",queued:"排队中",hidden:"已移入回收站",missing:"记录不可用"};
@@ -187,20 +297,21 @@ function timerCard(d,item){
     .child(row().child(line(item.name,15).font_semibold().flex_1().tooltip(item.name))
       .child(line(active?"已启用":item.state==="paused"?"已暂停":"已触发",12,active?t.accent:t.dim)))
     .child(note(ruleLabel(item.rule)+(item.next?"   ·   下次 "+when(item.next):""),t.foreground))
-    .child(note(describe(item.task)))
+    .child(note((item.thread?"原对话继续":"每次新建对话")+"  ·  "+describe(item.task)))
+    .when(!!item.thread,e=>e.child(button("timer-origin-"+id,d.data.items.find(i=>i.id===item.thread)?.title.slice(0,24)||"打开原对话","comment",c=>d.open(item.thread,c),{h:25,color:t.accent,off:d.pending})))
     .when(expanded,e=>e.child(note(item.task.text,t.foreground)))
     .when(!!item.skipped,e=>e.child(note(when(item.skipped)+" 上轮仍在运行或等你处理，本次已跳过。")))
     .children(item.history.slice(0,expanded?20:1).map((ev,i)=>historyRow(d,ev,id+i)))
     .child(row()
       .child(button("timer-expand-"+id,expanded?"收起":"详情与记录",null,()=>d.timerOpen=expanded?"":id,{color:t.accent,h:27}))
       .when(item.state!=="finished",e=>e.child(action(active?"pause":"resume",active?"暂停":"恢复",{border:true})))
-      .child(button("timer-edit-"+id,"编辑",null,()=>form(d,item.task,item.rule,id,"",item.name),{off:d.pending,h:27}))
+      .child(button("timer-edit-"+id,"编辑",null,()=>form(d,item.task,item.rule,id,"",item.name,item.thread),{off:d.pending,h:27}))
       .child(action("run",d.timerConfirm==="run"+id?"确认立即修改":"立即运行",{border:true}))
       .child(gap()).child(action("delete",d.timerConfirm==="delete"+id?"确认删除":"删除",{danger:true})))
     .when(d.timerConfirm==="delete"+id,e=>e.child(note("删除计划会保留对话，不会停止已经启动的任务。")));
 }
 export function timers(d){
-  const t=theme(),items=d.timerItems||[],repeat=d.detail?.stage==="complete";
+  const t=theme(),items=(d.timerItems||[]).filter(i=>!d.timerThread||i.thread===d.timerThread),repeat=d.detail?.stage==="complete";
   const canCompose=!d.detail||repeat&&(!d.detail.dispatch||d.mode==="team");
   const draft=canCompose&&!!d.input.value().trim();
   const create=c=>{
@@ -214,7 +325,8 @@ export function timers(d){
   };
   return scroll("timer-list").px(d.w<480?12:26).items_center()
     .child(stack().max_w(720).pt(14).pb(28).gap(13)
-      .child(row().child(line("定时任务",20).font_semibold()).child(line(leaf(d.folder),12,t.dim).flex_1()).child(gap())
+      .child(row().child(line(d.timerThread?"本对话的定时任务":"定时任务",20).font_semibold()).child(line(leaf(d.folder),12,t.dim).flex_1()).child(gap())
+        .when(!!d.timerThread&&!d.timerForm,e=>e.child(button("timer-all","查看项目全部",null,c=>openTimers(d,c))))
         .when(!d.timerForm,e=>e.child(button("timer-refresh","刷新",null,c=>refreshTimers(d,c),{off:d.pending}))
           .when(repeat,x=>x.child(button("timer-repeat","复用首条任务",null,()=>form(d,repeatTask(d)),{off:d.pending||d.loading||d.busy()})))
           .child(button("timer-new",draft?"使用当前草稿":"新建任务","plus",create,{strong:true,off:d.pending||d.loading||d.busy()}))))
@@ -222,7 +334,7 @@ export function timers(d){
       .when(!!d.timerError,e=>e.child(note(d.timerError,"#CB603B")))
       .when(!!d.timerForm,e=>e.child(editor(d)))
       .when(!d.timerForm,e=>e.child(note("Mac 登录且唤醒时每分钟检查一次。错过多轮只补跑一次，上一轮还在运行或等你确认时跳过。"))
-        .when(!items.length,x=>x.child(panel().child(line(d.timerItems?"这个项目还没有定时任务":"正在读取计划…",15).font_medium())
+        .when(!items.length,x=>x.child(panel().child(line(d.timerItems?(d.timerThread?"本对话还没有定时任务":"这个项目还没有定时任务"):"正在读取计划…",15).font_medium())
           .child(note("点「新建任务」，或在对话里输入「每天早上八点检查实验结果」，发送后核对时间并确认创建。"))))
         .children(items.map(item=>timerCard(d,item)))));
 }

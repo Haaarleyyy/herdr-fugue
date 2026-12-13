@@ -1,7 +1,7 @@
-"""Small public activity summaries from native AGY/Codex tool events only.
+"""Public progress updates and tool summaries from native client events.
 
-Keep commands, output, search text, model messages and deliberation out of the
-desktop activity channel. A call's start and end update the same row.
+Only explicit user-facing commentary is eligible for text display. Never
+forward reasoning, raw commands, tool output, search queries or final answers.
 """
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import re
+import shlex
 import stat
 
 LIMIT = 40
@@ -63,6 +64,50 @@ def _tool(name, params):
     return kind, label
 
 
+def _command(command):
+    """Show an operation category, never interpolate command arguments."""
+    generic = ("run", "运行命令")
+    if not isinstance(command, str):
+        return generic
+    try:
+        words = shlex.split(command[:4096])
+        if len(words) >= 3 and Path(words[0]).name in ("bash", "sh", "zsh") and words[1] in ("-lc", "-c"):
+            words = shlex.split(words[2])
+    except ValueError:
+        return generic
+    if not words:
+        return generic
+    op = Path(words[0]).name
+    if op in ("ssh", "mosh"):
+        return "remote", "执行远程命令"
+    if CHECK.search(command[:2048]):
+        return "check", "运行检查"
+    if op in ("ls", "tree", "pwd"):
+        return "read", "浏览目录"
+    if op in ("cat", "head", "tail", "less", "wc", "stat"):
+        return "read", "查看文件内容" if op != "tail" else "查看文件末尾"
+    if op in ("rg", "grep", "find", "fd", "ag"):
+        return "search", "查找文件或匹配内容"
+    if op in ("ps", "pgrep", "top", "nvidia-smi", "df", "du"):
+        return "check", "检查进程或资源占用"
+    if op in ("python", "python3", "node"):
+        return "run", "运行脚本"
+    if op == "git":
+        return "run", "执行 Git 操作"
+    return generic
+
+
+def _commentary(text):
+    if not isinstance(text, str):
+        return ""
+    # A progress preview is plain text, not a command or Markdown renderer.
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]|[\u202a-\u202e\u2066-\u2069]", "", text[:2048])
+    text = re.sub(r"\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60[^\x60]*\x60", "…", text)
+    text = re.sub(r"(?i)(?:https?://|(?:/|~/)[\w.-]+/|sk-|bearer\s+|(?:token|password|api[_-]?key|密钥|密码)\s*[:=：]\s*)\S+", "…", text)
+    text = " ".join(text.split())
+    return text[:159] + "…" if len(text) > 160 else text
+
+
 def _event(obj):
     event = obj.get("event") or obj.get("type")
     if event == "step_update":
@@ -79,10 +124,15 @@ def _event(obj):
         return
     item = _obj(obj.get("item"))
     kind = item.get("type")
-    if kind == "command_execution":
-        command = item.get("command")
-        tag = (("check", "运行检查") if isinstance(command, str) and CHECK.search(command[:2048])
-               else ("run", "运行命令"))
+    if kind == "agent_message" and item.get("phase") == "commentary" and event == "item.completed":
+        summary = _commentary(item.get("text"))
+        if not summary:
+            return
+        tag = "progress", summary
+    elif kind == "command_execution":
+        tag = _command(item.get("command"))
+    elif kind == "collab_tool_call":
+        tag = "tool", "协调子任务"
     elif kind == "file_change":
         files = item.get("changes")
         if not isinstance(files, list) or not files:

@@ -1,4 +1,4 @@
-"""Local schedules. A launchd tick only submits fresh, validated desktop requests."""
+"""Local schedules. Bind a new turn to a chat, never to an old permission or reply token."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -79,7 +79,7 @@ def _identity(project):
     return [info.st_ino, getattr(info, "st_birthtime", None)]
 
 
-def _validate(ws, task, allow_write, *, preview=True):
+def _validate(ws, task, allow_write, *, thread=None, preview=True):
     # Never replay an answer, a one-time permission, a resume or a control command.
     fields = {"action", "mode", "route", "routes", "config", "gate", "text", "refs",
               "parallel", "delegates", "rounds"}
@@ -97,6 +97,17 @@ def _validate(ws, task, allow_write, *, preview=True):
     if mode == "edit" or mode in ("team", "orchestra") and not task["gate"]:
         if allow_write is not True:
             raise ValueError("请明确允许定时任务自动修改项目，或切换到只读问答或先确认方案")
+    if thread is not None:
+        if (not isinstance(thread, str) or not thread.startswith("chat-") or mode not in ("ask", "edit")
+                or task["action"] != "start" or set(task) != {"action", "mode", "route", "text"}):
+            raise ValueError("只能在普通单模型对话中定时追问")
+        if preview:
+            ws.preflight(task)
+            state = ws.scheduled_chat(thread, ws.jobs())
+            if state is None:
+                raise ValueError("对话还在运行或等待处理，请完成后再启用")
+            return len(state["messages"])
+        return
     # launch() performs the same preflight and builds the initial state under
     # the project lock. A preview must do both without creating a conversation.
     if not preview:
@@ -118,6 +129,11 @@ def _status(ws, event, jobs, hidden):
         if run in hidden:
             links.append(dict(stage="hidden"))
             continue
+        # Several occurrences can share one conversation. Its latest job
+        # must not overwrite earlier outcomes in the schedule history.
+        if event.get("key") and event["key"] != job.get("key"):
+            links.append(dict(id=run, **event.get("outcome", {"stage": "missing"})))
+            continue
         if job.get("busy"):
             stage = "queued" if job.get("queued") else "running"
         else:
@@ -129,7 +145,38 @@ def _status(ws, event, jobs, hidden):
     return dict(event, runs=links)
 
 
+def finish(ws, job, stage):
+    """Snapshot the outcome before a later turn replaces this chat's job."""
+    store = ws.data.parent
+    path = _file(store, "schedules.json")
+    with FileLock(_file(store, "schedules.lock")):
+        rows = _rows(path)
+        for row in rows:
+            if row["id"] == job["schedule"] and row.get("thread") == job["run"]:
+                for event in row["history"]:
+                    if event.get("key") == job["key"]:
+                        event["outcome"] = dict(stage=stage, error=job.get("error", "")[:300])
+                        write(path, rows)
+                        return
+
+
+def chat_plans(ws, run):
+    """Only expose this project's bound plans, without run logs or write consent."""
+    if not run.startswith("chat-"):
+        return []
+    try:
+        rows = _rows(_file(ws.data.parent, "schedules.json"))
+        return [{k: r[k] for k in ("id", "name", "rule", "state", "next", "thread", "task")}
+                for r in rows if r["project"] == str(ws.project) and r.get("thread") == run
+                and r["state"] != "finished"]
+    except (OSError, ValueError, KeyError):
+        # The scheduler page reports damaged files. Keep the chat usable.
+        return []
+
+
 def _blocked(ws, row):
+    if "thread" in row:
+        return ws.scheduled_chat(row["thread"], ws.jobs()) is None
     if not row["history"]:
         return False
     jobs = {j["run"]: j for j in ws.jobs() if j.get("run")}
@@ -150,9 +197,13 @@ def _submit(path, rows, row, ws, now, manual=False):
     write(path, rows)
     try:
         task = deepcopy(row["task"])
-        _validate(ws, task, row.get("allowWrite"), preview=False)
+        _validate(ws, task, row.get("allowWrite"), thread=row.get("thread"), preview=False)
+        if "thread" in row:
+            task.update(action="reply", id=row["thread"], anchor=row["anchor"])
         task["draft"] = row["id"]
         result = (ws.parallel if task["action"] == "parallel" else ws.launch)(task, schedule=row["id"])
+        if "thread" in row:
+            event["key"] = result["key"]
         event.update(runs=[j["run"] for j in [result, *result.get("siblings", [])]],
                      error=result.get("warning", ""))
     except Exception as exc:
@@ -179,7 +230,8 @@ def tick(store, workspace, now=None):
                 if ws.data.parent != store:
                     raise ValueError("项目所属的赋格配置目录已变化")
                 if _blocked(ws, row):
-                    row.update(skipped=now, next=next_time(row["rule"], now, row["next"]))
+                    # Retry a one-off reminder on the next tick instead of losing it.
+                    row.update(skipped=now, next=next_time(row["rule"], now, row["next"]) or row["next"])
                     write(path, rows)
                     continue
                 _submit(path, rows, row, ws, now)
@@ -194,8 +246,11 @@ def _activate(ws, rows, row, now):
     due = next_time(rule, now)
     if rule["kind"] != "interval":
         rule["time"] = rule["time"].zfill(5)
-    _validate(ws, task, row.get("allowWrite"))
+    anchor = _validate(ws, task, row.get("allowWrite"), thread=row.get("thread"))
+    if anchor is not None:
+        row.setdefault("anchor", anchor)
     if any(r["id"] != row["id"] and r["project"] == row["project"]
+           and r.get("thread") == row.get("thread")
            and r["task"] == task and r["rule"] == rule and r["state"] == "active" for r in rows):
         raise ValueError("相同的定时任务已启用，请检查任务列表")
     timer_agent.ensure(ws.data.parent)
@@ -215,6 +270,8 @@ def change(ws, req, now=None):
             row = dict(id=uuid4().hex, project=project, identity=_identity(ws.project),
                        name=req.get("name"), rule=req.get("rule"), task=req.get("task"),
                        allowWrite=req.get("allowWrite") is True, history=[])
+            if req.get("thread") is not None:
+                row["thread"] = req["thread"]
             _activate(ws, rows, row, now)
             rows.insert(0, row)
             write(path, rows)
@@ -222,6 +279,8 @@ def change(ws, req, now=None):
             row = next((r for r in rows if r["project"] == project and r["id"] == req.get("id")), None)
             if not row:
                 raise ValueError("未找到该定时任务，请刷新")
+            if "thread" in req and req["thread"] != row.get("thread"):
+                raise ValueError("该计划不属于当前对话")
             if op in ("resume", "run", "edit"):
                 if _identity(ws.project) != row["identity"]:
                     raise ValueError("项目目录已被替换，请重新创建任务")

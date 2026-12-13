@@ -21,17 +21,18 @@ function element() {
 let pending, request;
 const cx = {notify(){}, stop_propagation(){}, spawn(fn){pending = fn(cx);}};
 const ctx = vm.createContext({
-  View:class {}, appHome:()=>"", theme:()=>({}), div:element, svg:element,
+  View:class {}, appHome:()=>"", theme:()=>({background:"#ffffff"}), div:element, svg:element,
   image:element, h_flex:element, v_flex:element, Input:{new:element}, Textarea:{new:element},
   TextView:{markdown:element}, activityPanel:element,
   writeTextFile:async (_, body)=>{request = JSON.parse(body);}
 });
-const modules = ["ui","orchestra","question","workspace","dispatch","pages","main","chat","schedules"].map(name =>
+const modules = ["ui","orchestra","question","workspace","dispatch","pages","main","chat","schedules","activity"].map(name =>
   readFileSync(new URL("../extension/mods/fg-studio/"+name+".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,""));
 modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
 modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {initComposer,chat,composer,message,prepareTranscript,measureTranscript}})());";
-modules[8] = "Object.assign(this, (()=>{" + modules[8] + "\nreturn {parseSchedule,initTimers,offerTimer,openTimers,refreshTimers,timers}})());";
+modules[8] = "Object.assign(this, (()=>{" + modules[8] + "\nreturn {parseSchedule,initTimers,offerTimer,openTimers,refreshTimers,timers,timerReview,timerBar}})());";
+modules[9] = "Object.assign(this, (()=>{" + modules[9] + "\nreturn {activityPanel,toggleActivity}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
 function studio(installed) {
@@ -329,7 +330,9 @@ keyboard.loading=false;
 input.set_value("每半小时检查进度");
 input.enter();
 await pending;
-assert.equal(keyboard.page,"timers");
+assert.equal(keyboard.page,"chat");
+assert.equal(keyboard.timerForm.thread,"example");
+assert(keyboard.timerForm.inline);
 assert.equal(keyboard.timerFields.text.value(),"检查进度");
 assert.equal(input.value(),"每半小时检查进度");
 assert.equal(submissions.length,4);
@@ -441,6 +444,10 @@ delete cx.sleep;
 console.log("Verified first-frame positioning, reflow, history, late events, rapid switching and reading position.");
 
 const parse=(s)=>JSON.parse(JSON.stringify(ctx.parseSchedule(s,new Date(2026,11,31,8,0))));
+for(const prefix of ["给我加一个定时任务 每隔一个小时","每小时","每隔1个小时","请给我设个定时任务，每个小时"]){
+  assert.deepEqual(parse(prefix+"查看一下我的实验进度"),{kind:"interval",minutes:60,text:"查看一下我的实验进度"});
+}
+assert.deepEqual(parse("每隔两个半小时巡检"),{kind:"interval",minutes:150,text:"巡检"});
 assert.deepEqual(parse("每天早上八点，检查进度"),{kind:"daily",time:"08:00",text:"检查进度"});
 assert.deepEqual(parse("以后每周日晚上八点半 整理报告"),{kind:"weekly",time:"20:30",day:6,text:"整理报告"});
 assert.deepEqual(parse("每隔30分钟检查进程"),{kind:"interval",minutes:30,text:"检查进程"});
@@ -565,6 +572,106 @@ await pending;
 assert.equal(request.action,"reply");
 assert(request.text.startsWith("以后每天早上八点帮我执行这个任务"));
 console.log("Verified Chinese time previews, schedule actions, recurring dispatch, write consent and ordinary send.");
+
+const thread=new ctx.Studio();
+thread.init({},cx);
+thread.data={data:"/fake",nonce:"thread",items:[],models:[]};
+thread.detail={id:"chat-example",stage:"complete",mode:"ask",route:thread.route,messages:[]};
+const changes=[];
+let plans=[];
+thread.bridge=async op=>{
+  if(op==="schedules")return {items:plans};
+  changes.push(request);
+  assert.equal(request.thread,"chat-example");
+  if(request.op==="create")plans=[{...request,id:"t1",state:"active",next:1810000000,history:[]}];
+  if(request.op==="pause")plans[0].state="paused";
+  if(request.op==="resume")plans[0].state="active";
+  if(request.op==="edit")plans[0].rule=request.rule;
+  if(request.op==="delete")plans=[];
+  return {items:plans};
+};
+function chatButton(id){
+  buttons.clear();
+  ctx.composer(thread);
+  assert(buttons.has("fg-"+id),id);
+  buttons.get("fg-"+id)({},cx);
+}
+const instruction="给我加一个定时任务 每隔一个小时查看一下我的实验进度";
+thread.input.set_value(instruction);thread.input.enter();
+assert.equal(thread.page,"chat");
+assert.equal(changes.length,0);
+chatButton("timer-cancel");
+assert.equal(thread.input.value(),instruction);
+thread.input.enter();
+chatButton("timer-save");
+await pending;
+assert.equal(changes.length,1);
+assert.equal(request.task.text,"查看一下我的实验进度");
+assert.equal(request.rule.minutes,60);
+assert.equal(thread.page,"chat");
+assert.equal(thread.input.value(),"");
+assert.equal(thread.detail.timers.length,1);
+for(const [text,op] of [["暂停定时任务","pause"],["恢复这个定时任务","resume"],["把定时任务改成每半小时一次","edit"],["取消定时任务","delete"]]){
+  thread.input.set_value(text);thread.input.enter();
+  assert.equal(thread.timerForm.op,op);
+  chatButton("timer-save");
+  await pending;
+  assert.equal(request.op,op);
+  assert.equal(request.id,"t1");
+  if(op==="edit")assert.equal(request.rule.minutes,30);
+}
+thread.detail.timers=[{id:"a"},{id:"b"}];
+thread.input.set_value("删除定时任务");thread.input.enter();
+await pending;
+assert.equal(thread.page,"timers");
+assert.equal(thread.timerThread,"chat-example");
+assert.equal(changes.length,5);
+thread.go("chat",cx);
+thread.detail.timers=[];
+thread.input.set_value(instruction);thread.input.enter();
+chatButton("timer-adjust");
+timerClick(thread,"timer-independent");
+assert.equal(thread.timerForm.thread,"");
+timerClick(thread,"timer-thread");
+assert.equal(thread.timerForm.thread,"chat-example");
+timerClick(thread,"timer-cancel");
+assert.equal(thread.input.value(),instruction);
+thread.input.set_value("");
+thread.detail.messages=[{role:"ask",proposal:"每隔60分钟检查实验日志"}];
+chatButton("timer-proposal");
+assert.equal(thread.timerForm.thread,"chat-example");
+assert.equal(thread.timerForm.task.text,"检查实验日志");
+assert.equal(changes.length,5);
+chatButton("timer-cancel");
+thread.mode="edit";
+thread.input.set_value(instruction);
+thread.input.enter();
+assert.equal(thread.timerForm.task.mode,"ask");
+chatButton("timer-adjust");
+timerClick(thread,"timer-mode");
+assert.equal(thread.timerForm.task.mode,"edit");
+buttons.clear();
+ctx.timers(thread);
+assert(!buttons.has("fg-timer-save"));
+timerClick(thread,"timer-cancel");
+console.log("Verified thread schedule preview, explicit confirmation, scope, management and cancellation.");
+
+thread.job={busy:true,key:"demo",run:thread.detail.id,stage:"plan",started:1,route:thread.route,
+  activity:{count:3,rows:[{kind:"progress",phase:"done",label:"正在核对实验进度"},
+    {kind:"read",phase:"done",label:"读取训练日志"},{kind:"remote",phase:"active",label:"执行远程命令"}]}};
+thread.traceScroll={scroll_to_item(i){this.target=i;}};
+renderedText.length=0;
+ctx.activityPanel(thread);
+assert(renderedText.includes("正在核对实验进度"));
+assert(renderedText.includes("读取训练日志"));
+assert.equal(thread.traceScroll.target,1);
+ctx.toggleActivity(thread);
+renderedText.length=0;
+ctx.activityPanel(thread);
+assert(renderedText.includes("正在核对实验进度"));
+assert(renderedText.includes("执行远程命令"));
+assert(!renderedText.includes("读取训练日志"));
+console.log("Verified public live progress and latest tool stay visible when folded.");
 
 // The update dialog checks only on demand. The action pins precisely the SHA on screen.
 const updaterSource=readFileSync(new URL("../extension/mods/fg-new-menu/update.js",import.meta.url),"utf8")

@@ -91,7 +91,7 @@ if data == "done": Path("product.txt").write_text("changed")
 if data == "approve": assert Path("product.txt").read_text() == "changed"
 if name == "codex":
     assert "--json" in args
-    assert arg("--sandbox") == ("read-only" if data in ("ready","approve","revise") else "workspace-write")
+    assert arg("--sandbox") == ("read-only" if data in ("ready","approve","revise","schedule") else "workspace-write")
     assert data in json.loads(Path(arg("--output-schema")).read_text())["properties"]["status"]["enum"]
     print(json.dumps({"type":"item.started","item":{"type":"reasoning","text":"梳理代码改动..."}}), flush=True)
     Path(arg("-o")).write_text(json.dumps(result))
