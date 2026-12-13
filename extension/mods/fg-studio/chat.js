@@ -177,6 +177,44 @@ function home(d) {
         },{border:true,round:true,h:31,tip:text})))))
     .child(div().flex_1().min_h(15)).child(div().h(d.h>460?40:6).flex_none());
 }
+function transcript(d) {
+  const v=d.detail;
+  return threadView(d,"thread-"+(v?.id||"pending"),v_flex().gap(22).pt(14)
+    .children((v?.messages||[]).map((m,i)=>message(d,m,i)))
+    .when(!v&&!!d.pendingText,el=>el.child(message(d,{role:"user",text:d.pendingText},0)))
+    .when(!!d.job.notice&&d.job.run===v?.id,el=>el.child(line(d.job.notice,12,theme().muted))),25);
+}
+
+// Herdr applies scroll_to_item after layout. Markdown tables can also change
+// height on a subsequent pass. Lay out the incoming transcript at its real
+// width while the previous page stays visible. The short viewport puts the
+// handle at the end, which Herdr clamps to the displayed height on handoff.
+export function measureTranscript(d) {
+  // Clip all hit targets too. The inner viewport must fit the 25px end marker.
+  return v_flex().absolute().left(0).right(0).bottom(0).h(0).overflow_hidden()
+    .child(v_flex().w_full().h(32).flex_none().px(d.w<480?12:24).items_center()
+      .child(transcript(d.measuring)));
+}
+export async function prepareTranscript(d,info,epoch,c) {
+  const detail=info.detail;
+  if(!detail||detail.dispatch||detail.mode==="orchestra"||
+     (d.page==="chat"&&info.folder===d.folder&&detail.id===d.detail?.id))return;
+  const scroll=d.measureScroll;
+  const next={detail,folder:info.folder,scroll,page:"chat",w:d.w,job:info.job||{},data:info.models?info:d.data};
+  d.measuring=next;
+  scroll.scroll_to_item(1);
+  c.notify();
+  let last;
+  // A hidden pane may not receive layout events. Never block navigation on it.
+  for(let attempt=0;attempt<24;attempt++){
+    await c.sleep(16);
+    if(d.epoch!==epoch||d.measuring!==next)return;
+    if(next.threadEnd===undefined)continue;
+    const end=scroll.content_size().height-scroll.viewport_size().height;
+    if(last===end&&scroll.offset().y>=end-1)break;
+    last=end;
+  }
+}
 export function chat(d) {
   const t=theme(),v=d.detail,live=d.live();
   if(!v&&!live)return home(d);
@@ -206,9 +244,6 @@ export function chat(d) {
           .child(glyph(seen&&!on?"circle-check":"square",13,on?t.accent:seen?"#219669":t.dim))
           .child(line(role==="plan"?"方案":role==="build"?"实施":"审核",12,on?t.foreground:t.muted));
       })).child(gap()).child(line(live?"运行中":PHASE[status]||"待继续",12,t.muted))))
-    .child(threadView(d,"thread",v_flex().gap(22).pt(14)
-      .children((v?.messages||[]).map((m,i)=>message(d,m,i)))
-      .when(!v&&!!d.pendingText,el=>el.child(message(d,{role:"user",text:d.pendingText},0)))
-      .when(!!d.job.notice&&d.job.run===v?.id,el=>el.child(line(d.job.notice,12,t.muted))),25))
+    .child(transcript(d))
     .child(v_flex().flex_none().w_full().max_w(790).pt(6).when(!d.job.queued&&(!waiting||d.h>570),el=>el.child(activityPanel(d))).child(foot));
 }

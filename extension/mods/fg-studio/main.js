@@ -7,7 +7,7 @@ import { toggleActivity } from "./activity.js";
 import { answerText } from "./question.js";
 import { binChanged, background, publish, restore, draftKey, unsent } from "./workspace.js";
 import { initTimers, timers, offerTimer, openTimers, refreshTimers } from "./schedules.js";
-import { chat, initComposer } from "./chat.js";
+import { chat, initComposer, measureTranscript, prepareTranscript } from "./chat.js";
 import { cloneOrchestra } from "./orchestra.js";
 
 const FLOW=appHome()+"/data/fg-studio/engine/flow";
@@ -48,6 +48,7 @@ export default class Studio extends View {
     this.search=InputState.new({placeholder:"搜索当前项目的对话"});
     this.search.on("change",(_e,c)=>c.notify());
     this.scroll=ScrollHandle.new();
+    this.measureScroll=ScrollHandle.new();
     this.traceScroll=ScrollHandle.new();
     this.traceOpen={};this.traceKey=null;this.tracePosition=null;
     initTimers(this);
@@ -229,12 +230,12 @@ export default class Studio extends View {
       notify({title:"此草稿已关闭"});return;
     }
     const same=folder===this.folder;
-    if(same&&draft&&draft===this.blank){this.epoch++;this.loading=false;this.go("chat",c);this.input.focus();return;}
+    if(same&&draft&&draft===this.blank){this.epoch++;this.measuring=null;this.loading=false;this.go("chat",c);this.input.focus();return;}
     const id=to.id||"";
     const fresh=!id&&!draft;
-    this.follow=false;this.error="";this.cancelling=false;
-    this.page="chat";this.role=null;this.extras=false;
-    this.load(id,c,!same||!this.data,{folder,id,draft,fresh,source:to.source||""});
+    // Keep the current page intact until the destination is ready. In particular,
+    // opening a history row must not briefly reveal the previous conversation.
+    this.load(id,c,!same||!this.data,{folder,id,draft,fresh,source:to.source||"",fromPage:this.page});
   }
   go(page,c) {
     this.page=page;this.role=null;this.cancelling=false;this.extras=false;
@@ -267,17 +268,26 @@ export default class Studio extends View {
     const folder=target?.folder||this.folder;
     if(!folder)return;
     const epoch=++this.epoch;
+    this.measuring=null;
     this.loading=true;
     c.spawn(async ctx=>{
       try {
         const info=await this.bridge(full||!this.data?"load":"sync",id,folder);
         if(this.epoch!==epoch)return;
+        if(target?.fromPage||this.page==="chat")await prepareTranscript(this,info,epoch,ctx);
+        if(this.epoch!==epoch)return;
+        if(target?.fromPage){
+          if(this.page!==target.fromPage)return;
+          this.follow=false;this.cancelling=false;
+          this.page="chat";this.role=null;this.extras=false;
+        }
         this.data=full?info:{...this.data,...info};
         this.data.jobs=info.jobs||[];
         this.job=info.detail&&info.job?.run===info.detail.id?info.job:{};
         if(!this.busy())this.stopping=false;
         const was=this.detail?.token;
         const changed=this.changeDetail(info.detail||null,{...target,folder:info.folder});
+        if(this.measuring)[this.scroll,this.measureScroll]=[this.measureScroll,this.scroll];
         if(!changed&&this.detail&&was!==this.detail.token&&this.detail.mode!=="team"){
           this.mode=this.detail.mode;this.route=this.detail.route;
           this.source=this.route.split(":")[0];this.agents[this.source]=this.route;
@@ -297,7 +307,7 @@ export default class Studio extends View {
           if(folder!==this.folder)this.error="未能打开 "+leaf(folder)+"，仍在原项目。"+this.error;
         }
       } finally {
-        if(this.epoch===epoch){this.loading=false;ctx.notify();}
+        if(this.epoch===epoch){this.measuring=null;this.loading=false;ctx.notify();}
       }
     });
   }
@@ -485,8 +495,9 @@ export default class Studio extends View {
     const body={models,modes,history,chat,references,timers}[this.page];
     const jobs=this.data?.jobs||[];
     const title=leaf(this.folder), thread=this.data?.items?.find(i=>i.id===this.detail?.id);
-    return v_flex().size_full().min_w(0).min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
+    return v_flex().relative().size_full().min_w(0).min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .id("studio").on_size_change((sz,c)=>{if(this.w!==sz.width||this.h!==sz.height){this.w=sz.width;this.h=sz.height;c.notify();}})
+      .when(!!this.measuring,e=>e.child(measureTranscript(this)))
       .child(h_flex().items_center().px(12).h(46).flex_none().gap(3)
         .when(back,el=>el.child(button("back",small?"":"返回","chevron-left",c=>this.go("chat",c),{tip:"返回对话"})))
         .when(!back,el=>el.child(button("project",title.length>20?title.slice(0,19)+"…":title,"folder",()=>run("fg-rail.desk-folder"),{arrow:true,tip:this.folder||"选择项目",color:t.foreground})))

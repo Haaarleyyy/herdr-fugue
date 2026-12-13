@@ -30,7 +30,7 @@ const modules = ["ui","orchestra","question","workspace","dispatch","pages","mai
   readFileSync(new URL("../extension/mods/fg-studio/"+name+".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,""));
 modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
-modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {initComposer,chat,composer,message}})());";
+modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {initComposer,chat,composer,message,prepareTranscript,measureTranscript}})());";
 modules[8] = "Object.assign(this, (()=>{" + modules[8] + "\nreturn {parseSchedule,initTimers,offerTimer,openTimers,refreshTimers,timers}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
@@ -344,46 +344,101 @@ console.log("Verified Enter, Shift+Enter, multiline paste, pending sends, feedba
 
 const reader=new ctx.Studio();
 reader.init({},cx);
-let y=0,height=0,viewport=360,token="a";
-const jumps=[];
-reader.scroll={
-  offset:()=>({y}),viewport_size:()=>({height:viewport}),content_size:()=>({height}),
-  scroll_to_item(i){jumps.push(i);}
-};
+let token="a";
+function scrollHandle(){
+  return {
+    y:0,height:0,viewport:360,jumps:[],
+    offset(){return {y:this.y};},viewport_size(){return {height:this.viewport};},
+    content_size(){return {height:this.height};},
+    scroll_to_item(i){this.jumps.push(i);this.requested=true;}
+  };
+}
+reader.scroll=scrollHandle();
+reader.measureScroll=scrollHandle();
 reader.bridge=async (_op,id)=>({folder:"/demo",items:[],job:{},models:[],
   detail:{id,token,stage:"complete",mode:"ask",route:baseModel,
     messages:[{role:"user",text:"问题"},oldReply,{...oldReply,text:"long\n".repeat(300)}]}});
+// Simulate two distinct native layouts. A scroll request only takes effect
+// after the pass that issued it, and rich text can grow on the second pass.
+let pass=0;
+cx.sleep=async ()=>{
+  const m=reader.measuring;
+  assert(m);
+  assert.notEqual(m.scroll,reader.scroll);
+  assert.notEqual(m.detail.id,reader.detail?.id);
+  ctx.measureTranscript(reader);
+  const h=m.scroll;
+  h.viewport=32;
+  if(h.requested)h.y=Math.max(0,h.height-h.viewport);
+  h.requested=false;
+  h.height=pass++===0?2800:7000;
+  h.y=Math.min(h.height-h.viewport,h.y);
+  sizes.get("thread-"+m.detail.id+"-body")({},cx);
+};
 reader.load("first",cx,true);
 await pending;
 assert(!reader.error,reader.error);
-assert.deepEqual(jumps,[1]);
+assert(pass>=3);
+assert(!reader.measuring);
+const first=reader.scroll;
+assert.equal(first.y,7000-32,"positioned before the conversation is shown");
+const jumps=first.jumps;
+jumps.length=0;
 ctx.chat(reader);
-height=7000;y=height-viewport;
-sizes.get("thread-body")({},cx);
-height+=300; // Markdown expanded after layout.
-sizes.get("thread-body")({},cx);
+first.viewport=360;
+first.y=first.height-first.viewport;
+const layoutFirst=sizes.get("thread-first-body");
+layoutFirst({},cx);
+first.height+=300;
+layoutFirst({},cx);
+assert.deepEqual(jumps,[1]);
+first.y=first.height-first.viewport;
+first.viewport-=40;
+sizes.get("thread-first")({},cx);
 assert.deepEqual(jumps,[1,1]);
-y=height-viewport;
-viewport-=40;
-sizes.get("thread")({},cx);
-assert.deepEqual(jumps,[1,1,1]);
-y=250;token="b";
+first.y=250;token="b";
 reader.load("first",cx);
 await pending;
-height+=400;
-sizes.get("thread-body")({},cx);
-assert.equal(jumps.length,3,"sync must not pull a reader away from history");
+first.height+=400;
+layoutFirst({},cx);
+assert.equal(jumps.length,2,"sync must not pull a reader away from history");
 reader.open("first",cx);
 await pending;
-assert.equal(jumps.length,4,"reselecting the same conversation must jump");
-height+=100;
-sizes.get("thread-body")({},cx);
-assert.equal(jumps.length,4);
+assert.equal(reader.scroll,first);
+assert.equal(jumps.length,3,"reselecting the same conversation must jump");
+first.height+=100;
+layoutFirst({},cx);
+assert.equal(jumps.length,3);
+reader.page="history";
+pass=0;
 reader.open("other",cx);
+assert.equal(reader.page,"history","no flash of the previous conversation");
 await pending;
-assert.equal(jumps.length,5);
+assert.equal(reader.page,"chat");
 assert.equal(reader.detail.id,"other");
-console.log("Verified opening, reselecting, late layout, changing viewport and preserving a reader's position.");
+assert.notEqual(reader.scroll,first);
+assert.equal(reader.scroll.y,6968);
+layoutFirst({},cx);
+assert.equal(jumps.length,3,"late events from the old thread are ignored");
+const measurePass=cx.sleep;
+let release,signal;
+const measuring=new Promise(resolve=>{signal=resolve;});
+cx.sleep=()=>new Promise(resolve=>{release=resolve;signal();});
+reader.open("slow",cx);
+const slow=pending;
+await measuring;
+assert.equal(reader.detail.id,"other");
+assert.equal(reader.measuring.detail.id,"slow");
+cx.sleep=measurePass;
+pass=0;
+reader.open("last",cx);
+await pending;
+release();
+await slow;
+assert.equal(reader.detail.id,"last");
+assert(!reader.measuring&&!reader.loading);
+delete cx.sleep;
+console.log("Verified first-frame positioning, reflow, history, late events, rapid switching and reading position.");
 
 const parse=(s)=>JSON.parse(JSON.stringify(ctx.parseSchedule(s,new Date(2026,11,31,8,0))));
 assert.deepEqual(parse("每天早上八点，检查进度"),{kind:"daily",time:"08:00",text:"检查进度"});
