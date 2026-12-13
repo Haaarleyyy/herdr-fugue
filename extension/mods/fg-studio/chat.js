@@ -14,8 +14,9 @@ const starters=[
   ["flask","补充测试","team","请找出项目里最缺少测试的关键逻辑，提出最小的补测方案和验收标准。"]
 ];
 const phaseName=(d,role)=>d.detail?.mode==="ask"?"分析":d.detail?.mode==="edit"?"修改":({
-  plan:"制定方案",plan_draft:"方案起草",plan_critique:"方案红队会审",plan_converge:"方案收敛定稿",
-  lead_assign:"主控拆单分工",execute:"子代理执行",lead_supervise:"主控监工裁决",lead_integrate:"主控汇总整合",lead_rework:"主控定向返工",
+  plan:"制定方案",plan_draft:"方案起草",plan_critique:"方案红队会审",plan_converge:"方案收敛定稿",plan_revise:"快速修订方案",
+  lead_assign:"主控拆单分工",dept_plan:"部门拆单分派",execute:"子代理执行",dept_integrate:"部门汇总交付",
+  lead_supervise:"主控监工裁决",lead_integrate:"主控汇总整合",lead_rework:"主控定向返工",
   build:"实施",review:"审核",solve:"处理疑难",fallback:"进行备用审核"
 })[role]||"准备";
 function message(d,m,i,render={t:theme(),titles:new Map(),plans:0}) {
@@ -80,12 +81,17 @@ function progress(d) {
     .child(button("stop","停止","stop",c=>d.request("stop",c),{off:d.pending||d.stopping,border:true}));
 }
 function gate(d) {
-  const t=theme(),waiting=d.input.value().trim()||d.files.length;
-  return h_flex().h(40).mb(6).flex_none().items_center().gap(6)
-    .child(glyph("circle-check",16,t.accent)).child(line(d.cancelling?"确认取消任务？":waiting?"发送后将修订方案":"等待你确认",13).font_medium())
+  const t=theme(),waiting=Boolean(d.input.value().trim()||d.files.length),orch=d.detail?.mode==="orchestra";
+  const statusText=d.cancelling?"确认取消任务？":waiting?(orch?(d.orchRedebate?"发送后将重新多轮会审":"发送后将单轮快速修订方案"):"发送后将修订方案"):"等待你确认";
+  return h_flex().h(40).mb(6).flex_none().items_center().gap(6).flex_wrap()
+    .child(glyph("circle-check",16,t.accent)).child(line(statusText,13).font_medium())
     .child(gap())
-    .when(!d.cancelling,el=>el.child(button("cancel","取消任务",null,()=>d.cancelling=true,{danger:true}))
-      .child(button("approve","确认实施","check",c=>d.request("approve",c),{strong:true,off:!!waiting||d.pending||d.loading,tip:"按这版方案开始修改代码"})))
+    .when(!d.cancelling,el=>el
+      .when(orch,x=>x.child(button("orch-redebate","重新会审",d.orchRedebate?"circle-check":"square",()=>d.orchRedebate=!d.orchRedebate,
+        {h:27,size:11.5,on:!!d.orchRedebate,border:!d.orchRedebate,tip:"默认单轮快速修订；勾选后将重跑全套多轮红队会审"})))
+      .child(button("cancel","取消任务",null,()=>d.cancelling=true,{danger:true}))
+      .child(button("approve",orch&&waiting?"附带说明实施":"确认实施","check",c=>d.request("approve",c),
+        {strong:true,off:(orch?false:waiting)||d.pending||d.loading,tip:orch&&waiting?"不重改方案，带着当前补充说明直接交给主控开工":"按这版方案开始修改代码"})))
     .when(d.cancelling,el=>el.child(button("keep","继续讨论",null,()=>d.cancelling=false))
       .child(button("cancel-ok","确认取消",null,c=>d.request("cancel",c),{danger:true,border:true,off:d.pending})));
 }
@@ -225,11 +231,11 @@ function composer(d) {
           .child(team?presetPicker(d):modelPicker(d))
           .when(team,x=>x.child(button("references",narrow?"":"引用对话","comment",c=>d.go("references",c),{tip:"将其他对话的结果交给协作",on:!!d.refs?.length})))
           .when(solo,x=>x.child(button("handoff",narrow?"":"交给协作","layers",c=>d.handoff(c),{tip:"带着这段对话继续协作，可再引用其他结果"}))))
-        .when(feedback,el=>el.child(line(tiny?"讨论方案":"输入修改意见或追问",12,t.dim)))
+        .when(feedback,el=>el.child(line(tiny?(orch?"微调方案":"讨论方案"):orch?(d.orchRedebate?"输入改动意见（将重跑红队会审）":"输入追问或微调（默认单轮快速修订）"):"输入修改意见或追问",12,t.dim)))
         .child(gap())
         .when((team||orch)&&!feedback,el=>el.child(button("gate",narrow?"":d.gate?"先确认方案":"自动实施",d.gate?"circle-check":"spark",
           ()=>d.gate=!d.gate,{color:d.gate?t.muted:"#B97717",tip:d.gate?"先确认方案 · 点击切换自动实施":"自动实施 · 点击改为先确认方案"})))
-        .child(button("send",feedback&&!tiny?"发送意见":"","send",c=>sendMessage(d,c),{tip:(multi?"分别发送给所选 Agent":send)+" · Enter 发送，Shift+Enter 换行",round:true,strong:true,i:18,h:32,off:disabled}))))
+        .child(button("send",feedback&&!tiny?(orch?(d.orchRedebate?"重新会审":"快速修订"):"发送意见"):"","send",c=>sendMessage(d,c),{tip:(multi?"分别发送给所选 Agent":send)+" · Enter 发送，Shift+Enter 换行",round:true,strong:true,i:18,h:32,off:disabled}))))
     .when(d.extras,el=>el.child(h_flex().gap(6).items_center().flex_wrap().flex_none()
       .when(!feedback,x=>x.child(button("schedule","定时执行","calendar",c=>{d.extras=false;d.request(action,c,"schedule");},{border:true,off:d.pending||d.loading||d.busy()})))
       .child(button("files","引用本机文件","clip",c=>d.attach(c),{border:true,tip:"将本机文件路径随消息发送给模型"}))

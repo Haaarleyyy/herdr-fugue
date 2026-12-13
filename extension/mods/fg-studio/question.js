@@ -24,7 +24,10 @@ export function questionPanel(d) {
     .child(h_flex().gap(4).items_center()
       .child(button("change-client","更换模型","sliders",c=>d.go("models",c)))
       .child(gap()).child(button("continue-paused",answerText(d)?"补充并继续":"继续任务","chevron-right",c=>d.request("resume",c),{off:locked,strong:true})));
-  const options=q.options||[], route=q.route, role=d.detail.mode==="edit"?"直接修改":d.detail.orchestra?.board.workers.find(w=>w.id===q.worker_id)?.name||ROLES[q.role]||"主控";
+  const options=q.options||[], route=q.route;
+  const orchWorker=d.detail.orchestra?.board.workers.find(w=>w.id===q.worker_id);
+  const orchSub=orchWorker?.sub_workers?.find(s=>s.id===q.sub_worker_id);
+  const role=d.detail.mode==="edit"?"直接修改":orchWorker?(orchSub?orchWorker.name+" / "+orchSub.name:orchWorker.name):ROLES[q.role]||"主控";
   const end=button("end-question","结束任务",null,()=>d.ending=true,{off:locked,tip:"结束当前任务，保留已经完成的修改"});
   const form=v_flex().w_full().flex_none().rounded(16).border_1().border_color(t.border).bg(t.background)
     .p(compact?10:14).gap(9);

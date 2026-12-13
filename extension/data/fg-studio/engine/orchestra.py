@@ -27,6 +27,10 @@ import questions
 MAX_CRITICS = 2
 MAX_PLAN_DEBATE_ROUNDS = 3
 MAX_WORKERS = 4
+MAX_EXTRA_WORKERS = 2
+MAX_TOTAL_WORKERS = 6
+MAX_SUB_WORKERS = 3
+MAX_DEPTH = 3
 MAX_SUPERVISE_FIXES = 2
 MAX_AUDIT_ROUNDS = 2
 WORKER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -51,8 +55,11 @@ STAGE_LABELS = {
     "plan_draft": "方案起草",
     "plan_critique": "方案红队会审",
     "plan_converge": "方案收敛定稿",
+    "plan_revise": "快速修订方案",
     "confirm": "待确认方案",
     "lead_assign": "主控拆单分工",
+    "dept_plan": "部门拆单分派",
+    "dept_integrate": "部门汇总交付",
     "execute": "子代理执行",
     "lead_supervise": "主控监工裁决",
     "lead_integrate": "主控汇总整合",
@@ -66,11 +73,11 @@ STAGE_LABELS = {
 }
 
 WORKER_TEMPLATES = (
-    {"id": "backend", "name": "后端实现", "kind": "code", "writable": True},
-    {"id": "report", "name": "汇报撰写", "kind": "doc", "writable": True},
-    {"id": "frontend", "name": "前端实现", "kind": "code", "writable": True},
-    {"id": "test", "name": "测试验证", "kind": "test", "writable": True},
-    {"id": "research", "name": "资料调研", "kind": "research", "writable": False},
+    {"id": "backend", "name": "后端实现", "kind": "code", "writable": True, "can_delegate": True},
+    {"id": "report", "name": "汇报撰写", "kind": "doc", "writable": True, "can_delegate": False},
+    {"id": "frontend", "name": "前端实现", "kind": "code", "writable": True, "can_delegate": True},
+    {"id": "test", "name": "测试验证", "kind": "test", "writable": True, "can_delegate": False},
+    {"id": "research", "name": "资料调研", "kind": "research", "writable": False, "can_delegate": False},
 )
 
 PLAN_ASSIGN_SCHEMA = {
@@ -89,6 +96,72 @@ PLAN_ASSIGN_SCHEMA = {
             "required": ["worker_id", "instruction", "depends_on", "allowed_paths", "verify_cmd"],
         },
     }
+}
+
+PLAN_ASSIGN_WITH_EXTRA_SCHEMA = {
+    **PLAN_ASSIGN_SCHEMA,
+    "extra_workers": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "kind": {"type": "string", "enum": ["code", "doc", "test", "research", "custom"]},
+                "route": {"type": "string"},
+                "writable": {"type": "boolean"},
+                "can_delegate": {"type": "boolean"},
+                "instruction": {"type": "string"},
+                "depends_on": {"type": "array", "items": {"type": "string"}},
+                "allowed_paths": {"type": "array", "items": {"type": "string"}},
+                "verify_cmd": {"type": "string"},
+            },
+            "required": [
+                "id",
+                "name",
+                "kind",
+                "route",
+                "writable",
+                "can_delegate",
+                "instruction",
+                "depends_on",
+                "allowed_paths",
+                "verify_cmd",
+            ],
+        },
+    },
+}
+
+DEPT_PLAN_SCHEMA = {
+    "mode": {"type": "string", "enum": ["direct", "delegate"]},
+    "sub_tasks": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "route": {"type": "string"},
+                "writable": {"type": "boolean"},
+                "instruction": {"type": "string"},
+                "depends_on": {"type": "array", "items": {"type": "string"}},
+                "allowed_paths": {"type": "array", "items": {"type": "string"}},
+                "verify_cmd": {"type": "string"},
+            },
+            "required": [
+                "id",
+                "name",
+                "route",
+                "writable",
+                "instruction",
+                "depends_on",
+                "allowed_paths",
+                "verify_cmd",
+            ],
+        },
+    },
 }
 
 LEAD_SUPERVISE_SCHEMA = {
@@ -137,9 +210,10 @@ def default_config(health: list[dict] | None = None) -> dict:
         "plan_critics": [critic],
         "plan_debate_rounds": 2,
         "lead": lead,
+        "allow_dynamic_workers": True,
         "workers": [
-            {"id": "backend", "name": "后端实现", "kind": "code", "route": backend, "writable": True},
-            {"id": "report", "name": "汇报撰写", "kind": "doc", "route": report, "writable": True},
+            {"id": "backend", "name": "后端实现", "kind": "code", "route": backend, "writable": True, "can_delegate": True, "sub_route": ""},
+            {"id": "report", "name": "汇报撰写", "kind": "doc", "route": report, "writable": True, "can_delegate": False, "sub_route": ""},
         ],
         "review": review,
         "fallback": fallback,
@@ -175,11 +249,31 @@ def validate_config(cfg: dict) -> dict:
         if not name:
             raise ValueError(f"工位 {wid} 需要名称")
         kind = str(item.get("kind") or "custom").strip()[:16] or "custom"
-        route = _norm_route(item.get("route"))
+        raw_route = str(item.get("route") or "").strip()
+        route = _norm_route(raw_route) if raw_route else _norm_route(default_route)
         writable = item.get("writable")
         if not isinstance(writable, bool):
             raise ValueError(f"工位 {wid} 必须明确选择只读或可写")
-        workers.append(dict(id=wid, name=name, kind=kind, route=route, writable=writable))
+        can_delegate = item.get("can_delegate", False)
+        if not isinstance(can_delegate, bool):
+            raise ValueError(f"工位 {wid} 的部门分派开关无效")
+        sub_route_raw = str(item.get("sub_route") or "").strip()
+        sub_route = _norm_route(sub_route_raw) if sub_route_raw else ""
+        workers.append(
+            dict(
+                id=wid,
+                name=name,
+                kind=kind,
+                route=route,
+                writable=writable,
+                can_delegate=can_delegate,
+                sub_route=sub_route,
+            )
+        )
+
+    allow_dynamic = cfg.get("allow_dynamic_workers", False)
+    if not isinstance(allow_dynamic, bool):
+        raise ValueError("主控动态扩编开关无效")
 
     try:
         debate_rounds = int(cfg.get("plan_debate_rounds", 1))
@@ -192,6 +286,7 @@ def validate_config(cfg: dict) -> dict:
         "plan_critics": plan_critics,
         "plan_debate_rounds": debate_rounds,
         "lead": lead,
+        "allow_dynamic_workers": allow_dynamic,
         "workers": workers,
         "review": review,
         "fallback": fallback,
@@ -223,12 +318,21 @@ def save_global_config(data_dir: Path, cfg: dict) -> dict:
     return clean
 
 
-def required_routes(cfg: dict, stage: str = "all") -> list[str]:
+def required_routes(cfg: dict, stage: str = "all", state: dict | None = None) -> list[str]:
     clean = validate_config(cfg)
+    extra_routes: list[str] = []
+    if isinstance(state, dict):
+        for w in (state.get("board") or {}).get("workers") or []:
+            if w.get("route"):
+                extra_routes.append(w["route"])
+            for s in w.get("sub_workers") or []:
+                if s.get("route"):
+                    extra_routes.append(s["route"])
+    sub_routes = [w["sub_route"] for w in clean["workers"] if w.get("sub_route")]
     if stage in ("plan", "plan_draft", "plan_critique", "plan_converge"):
         return [clean["plan_lead"], *clean["plan_critics"]]
     if stage in ("lead_assign", "execute", "lead_supervise", "lead_integrate", "lead_rework"):
-        return [clean["lead"], *(w["route"] for w in clean["workers"]), clean["review"]]
+        return [clean["lead"], *(w["route"] for w in clean["workers"]), *sub_routes, *extra_routes, clean["review"]]
     if stage == "review":
         return [clean["review"]]
     if stage == "fallback":
@@ -238,8 +342,39 @@ def required_routes(cfg: dict, stage: str = "all") -> list[str]:
         *clean["plan_critics"],
         clean["lead"],
         *(w["route"] for w in clean["workers"]),
+        *sub_routes,
+        *extra_routes,
         clean["review"],
     ]
+
+
+def _make_worker_record(w: dict, *, depth: int = 2, dynamic: bool = False) -> dict:
+    return {
+        **w,
+        "depth": depth,
+        "dynamic": bool(dynamic),
+        "can_delegate": bool(w.get("can_delegate", False)) and depth < MAX_DEPTH,
+        "sub_route": str(w.get("sub_route") or ""),
+        "delegation_mode": "",
+        "delegation_outline": "",
+        "sub_workers": [],
+        "status": "pending",
+        "depends_on": [],
+        "allowed_paths": [],
+        "verify_cmd": "",
+        "instruction": "",
+        "guidance": "",
+        "retries": 0,
+        "started": 0,
+        "ended": 0,
+        "terminal": "",
+        "error": "",
+        "changed_files": [],
+        "out_of_scope_files": [],
+        "diff_summary": "",
+        "activity": None,
+        "messages": [],
+    }
 
 
 def initial_state(task: str, cfg: dict, *, prior_context: str = "", parent: str | None = None) -> dict:
@@ -253,34 +388,14 @@ def initial_state(task: str, cfg: dict, *, prior_context: str = "", parent: str 
         "fallback_active": False,
         "plan_text": "",
         "plan_rounds": [],
+        "steering_notes": [],
         "board": {
             "phase": "planning",
             "terminal": "",
             "outline": "",
             "activity": None,
             "audit_round": 0,
-            "workers": [
-                {
-                    **w,
-                    "status": "pending",
-                    "depends_on": [],
-                    "allowed_paths": [],
-                    "verify_cmd": "",
-                    "instruction": "",
-                    "guidance": "",
-                    "retries": 0,
-                    "started": 0,
-                    "ended": 0,
-                    "terminal": "",
-                    "error": "",
-                    "changed_files": [],
-                    "out_of_scope_files": [],
-                    "diff_summary": "",
-                    "activity": None,
-                    "messages": [],
-                }
-                for w in clean["workers"]
-            ],
+            "workers": [_make_worker_record(w, depth=2, dynamic=False) for w in clean["workers"]],
             "supervision_log": [],
             "integration": None,
             "audits": [],
@@ -294,27 +409,53 @@ def initial_state(task: str, cfg: dict, *, prior_context: str = "", parent: str 
     return state
 
 
-def snapshot_files(project: Path, limit: int = 20000) -> dict[str, tuple[int, int]]:
-    result = {}
+def _write_compact(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def snapshot_files(project: Path, limit: int = 250000) -> dict[str, tuple[int, int]]:
+    result: dict[str, tuple[int, int]] = {}
 
     def fail(exc):
         raise ValueError("无法完整检查项目文件，请检查访问权限后继续") from exc
 
-    for root, dirs, files in os.walk(project, followlinks=False, onerror=fail):
-        base = Path(root)
-        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
-        links = [d for d in dirs if (base / d).is_symlink()]
-        for fname in files + links:
-            p = base / fname
-            try:
-                st = p.lstat()
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
-                fail(exc)
-            if len(result) >= limit:
-                raise ValueError(f"项目超过 {limit} 个文件，无法完整检查改动范围。请缩小项目目录。")
-            result[p.relative_to(project).as_posix()] = (st.st_size, st.st_mtime_ns)
+    stack: list[tuple[str, str]] = [(str(project), "")]
+    while stack:
+        cur, rel_dir = stack.pop()
+        try:
+            with os.scandir(cur) as entries:
+                for entry in entries:
+                    name = entry.name
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        fail(exc)
+                    if is_dir:
+                        if name in IGNORE_DIRS:
+                            continue
+                        stack.append((entry.path, f"{rel_dir}/{name}" if rel_dir else name))
+                        continue
+                    if name in IGNORE_DIRS and entry.is_symlink():
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        fail(exc)
+                    if len(result) >= limit:
+                        raise ValueError(f"项目超过 {limit} 个文件，无法完整检查改动范围。请缩小项目目录。")
+                    result[f"{rel_dir}/{name}" if rel_dir else name] = (st.st_size, st.st_mtime_ns)
+        except OSError as exc:
+            fail(exc)
     return result
 
 
@@ -475,6 +616,252 @@ def _log_supervision(state: dict, event: str, decision: str, text: str, worker_i
     )
 
 
+def _path_within(child_path: str, parent_paths: list[str]) -> bool:
+    norm = _scope_path(child_path)
+    parents = [_scope_path(p) for p in parent_paths]
+    return any(norm == p or norm.startswith(p + "/") for p in parents)
+
+
+def _check_acyclic(ids: list[str], deps_by_id: dict[str, list[str]], err_msg: str) -> None:
+    indeg = {wid: len(deps_by_id[wid]) for wid in ids}
+    adj: dict[str, list[str]] = {wid: [] for wid in ids}
+    for wid in ids:
+        for dep in deps_by_id[wid]:
+            adj[dep].append(wid)
+    q = deque(wid for wid in ids if indeg[wid] == 0)
+    visited = 0
+    while q:
+        cur = q.popleft()
+        visited += 1
+        for nxt in adj[cur]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                q.append(nxt)
+    if visited != len(ids):
+        raise ValueError(err_msg)
+
+
+def normalize_assignments_with_extras(
+    raw_tasks: list[dict],
+    raw_extras: list[dict],
+    base_workers: list[dict],
+    installed_backends: set[str],
+    default_route: str = "",
+) -> tuple[list[dict], list[dict]]:
+    if not isinstance(raw_extras, list):
+        raise ValueError("额外部门工位必须是列表")
+    if len(raw_extras) > MAX_EXTRA_WORKERS:
+        raise ValueError(f"主控最多额外增设 {MAX_EXTRA_WORKERS} 个部门工位")
+    if len(base_workers) + len(raw_extras) > MAX_TOTAL_WORKERS:
+        raise ValueError(f"总部门工位数不能超过 {MAX_TOTAL_WORKERS} 个")
+
+    base_ids = [w["id"] for w in base_workers]
+    seen_ids = set(base_ids)
+    extra_workers: list[dict] = []
+    extra_specs: dict[str, dict] = {}
+    for i, item in enumerate(raw_extras):
+        if not isinstance(item, dict):
+            raise ValueError(f"第 {i + 1} 个额外工位无效")
+        wid = str(item.get("id") or "").strip().lower()
+        if not WORKER_ID_RE.fullmatch(wid) or wid in seen_ids:
+            raise ValueError(f"额外工位标识无效或重复：{wid or i + 1}")
+        seen_ids.add(wid)
+        name = " ".join(str(item.get("name") or "").split())[:24]
+        if not name:
+            raise ValueError(f"额外工位 {wid} 需要名称")
+        kind = str(item.get("kind") or "custom").strip()[:16] or "custom"
+        raw_route = str(item.get("route") or "").strip()
+        route = _norm_route(raw_route) if raw_route else _norm_route(default_route)
+        backend = parse_route(route)[0]
+        if installed_backends and backend not in installed_backends:
+            raise ValueError(f"额外工位 {wid} 指定了未安装的客户端：{backend}")
+        writable = item.get("writable")
+        if not isinstance(writable, bool):
+            raise ValueError(f"额外工位 {wid} 必须明确选择只读或可写")
+        can_delegate = item.get("can_delegate")
+        if not isinstance(can_delegate, bool):
+            raise ValueError(f"额外工位 {wid} 的部门分派开关无效")
+        instr = item.get("instruction")
+        if not isinstance(instr, str) or not instr.strip() or len(instr) > 4000:
+            raise ValueError(f"额外工位 {wid} 的任务说明无效")
+        paths = item.get("allowed_paths")
+        if not isinstance(paths, list) or len(paths) > 20:
+            raise ValueError(f"额外工位 {wid} 的改动范围无效")
+        allowed = [_scope_path(p) for p in paths]
+        if bool(allowed) != writable:
+            raise ValueError(f"额外工位 {wid} 可写时必须列出具体改动范围，只读时必须填空列表")
+        verify_cmd = str(item.get("verify_cmd") or "").strip()[:300]
+        rec = _make_worker_record(
+            dict(id=wid, name=name, kind=kind, route=route, writable=writable, can_delegate=can_delegate, sub_route=""),
+            depth=2,
+            dynamic=True,
+        )
+        rec.update(instruction=instr.strip(), allowed_paths=allowed, verify_cmd=verify_cmd)
+        extra_workers.append(rec)
+        extra_specs[wid] = item
+
+    all_ids = [*base_ids, *(w["id"] for w in extra_workers)]
+    all_set = set(all_ids)
+    # Validate dependencies for extra workers across all_ids
+    deps_by_id: dict[str, list[str]] = {}
+    for w in extra_workers:
+        deps = extra_specs[w["id"]].get("depends_on")
+        if (
+            not isinstance(deps, list)
+            or any(not isinstance(d, str) or d not in all_set or d == w["id"] for d in deps)
+            or len(set(deps)) != len(deps)
+        ):
+            raise ValueError(f"额外工位 {w['id']} 的依赖无效")
+        w["depends_on"] = deps
+        deps_by_id[w["id"]] = deps
+
+    # Validate base workers tasks (allowing depends_on to reference extra workers too)
+    if not isinstance(raw_tasks, list):
+        raise ValueError("分工必须是工单列表")
+    by_base_id: dict[str, dict] = {}
+    base_set = set(base_ids)
+    for item in raw_tasks:
+        if not isinstance(item, dict):
+            raise ValueError("分工条目无效")
+        wid = str(item.get("worker_id") or "").strip().lower()
+        if wid not in base_set or wid in by_base_id:
+            raise ValueError(f"未知或重复固定工位：{wid}")
+        instr = item.get("instruction")
+        if not isinstance(instr, str) or not instr.strip() or len(instr) > 4000:
+            raise ValueError(f"工位 {wid} 的任务说明无效")
+        deps = item.get("depends_on")
+        if (
+            not isinstance(deps, list)
+            or any(not isinstance(d, str) or d not in all_set or d == wid for d in deps)
+            or len(set(deps)) != len(deps)
+        ):
+            raise ValueError(f"工位 {wid} 的依赖无效")
+        paths = item.get("allowed_paths")
+        if not isinstance(paths, list) or len(paths) > 20:
+            raise ValueError(f"工位 {wid} 的改动范围无效")
+        allowed = [_scope_path(p) for p in paths]
+        verify_cmd = str(item.get("verify_cmd") or "").strip()[:300]
+        by_base_id[wid] = dict(
+            worker_id=wid,
+            instruction=instr.strip(),
+            depends_on=deps,
+            allowed_paths=allowed,
+            verify_cmd=verify_cmd,
+        )
+        deps_by_id[wid] = deps
+    if len(by_base_id) != len(base_ids):
+        missing = [wid for wid in base_ids if wid not in by_base_id]
+        raise ValueError("主控分工缺少固定工位：" + "、".join(missing))
+    for w in base_workers:
+        if bool(by_base_id[w["id"]]["allowed_paths"]) != w["writable"]:
+            raise ValueError("可写工位必须列出具体改动范围，只读工位必须填空列表")
+    _check_acyclic(all_ids, deps_by_id, "主控分工存在循环依赖")
+    return [by_base_id[wid] for wid in base_ids], extra_workers
+
+
+def normalize_sub_tasks(
+    raw_subs: list[dict],
+    parent_worker: dict,
+    installed_backends: set[str],
+) -> list[dict]:
+    depth = int(parent_worker.get("depth", 2))
+    if depth >= MAX_DEPTH or not parent_worker.get("can_delegate"):
+        raise ValueError(f"已达最大层级上限（{MAX_DEPTH} 层）或该工位未开启部门分派，禁止继续创建子代理")
+    if not isinstance(raw_subs, list) or not 1 <= len(raw_subs) <= MAX_SUB_WORKERS:
+        raise ValueError(f"部门分派需包含 1 至 {MAX_SUB_WORKERS} 个第 {MAX_DEPTH} 层子代理")
+
+    parent_writable = bool(parent_worker.get("writable"))
+    parent_paths = list(parent_worker.get("allowed_paths") or [])
+    default_sub_route = parent_worker.get("sub_route") or parent_worker["route"]
+    seen: set[str] = set()
+    subs: list[dict] = []
+    raw_by_id: dict[str, dict] = {}
+    for i, item in enumerate(raw_subs):
+        if not isinstance(item, dict):
+            raise ValueError(f"第 {i + 1} 个子代理工单无效")
+        sid = str(item.get("id") or "").strip().lower()
+        if not WORKER_ID_RE.fullmatch(sid) or sid in seen:
+            raise ValueError(f"子代理标识无效或重复：{sid or i + 1}")
+        seen.add(sid)
+        name = " ".join(str(item.get("name") or "").split())[:24]
+        if not name:
+            raise ValueError(f"子代理 {sid} 需要名称")
+        raw_route = str(item.get("route") or "").strip()
+        route = _norm_route(raw_route) if raw_route else _norm_route(default_sub_route)
+        backend = parse_route(route)[0]
+        if installed_backends and backend not in installed_backends:
+            raise ValueError(f"子代理 {sid} 指定了未安装的客户端：{backend}")
+        writable = item.get("writable")
+        if not isinstance(writable, bool):
+            raise ValueError(f"子代理 {sid} 必须明确选择只读或可写")
+        if writable and not parent_writable:
+            raise ValueError(f"只读部门不能创建可写子代理：{sid}")
+        instr = item.get("instruction")
+        if not isinstance(instr, str) or not instr.strip() or len(instr) > 4000:
+            raise ValueError(f"子代理 {sid} 的任务说明无效")
+        paths = item.get("allowed_paths")
+        if not isinstance(paths, list) or len(paths) > 20:
+            raise ValueError(f"子代理 {sid} 的改动范围无效")
+        allowed = [_scope_path(p) for p in paths]
+        if bool(allowed) != writable:
+            raise ValueError(f"子代理 {sid} 可写时必须列出具体改动范围，只读时必须填空列表")
+        for p in allowed:
+            if not _path_within(p, parent_paths):
+                raise ValueError(f"子代理 {sid} 的路径 {p} 超出父部门范围 {parent_paths}")
+        verify_cmd = str(item.get("verify_cmd") or "").strip()[:300]
+        rec = _make_worker_record(
+            dict(id=sid, name=name, kind=parent_worker.get("kind", "code"), route=route, writable=writable, can_delegate=False, sub_route=""),
+            depth=MAX_DEPTH,
+            dynamic=True,
+        )
+        rec.update(instruction=instr.strip(), allowed_paths=allowed, verify_cmd=verify_cmd, parent_id=parent_worker["id"])
+        subs.append(rec)
+        raw_by_id[sid] = item
+
+    sub_ids = [s["id"] for s in subs]
+    sub_set = set(sub_ids)
+    deps_by_id: dict[str, list[str]] = {}
+    for s in subs:
+        deps = raw_by_id[s["id"]].get("depends_on")
+        if (
+            not isinstance(deps, list)
+            or any(not isinstance(d, str) or d not in sub_set or d == s["id"] for d in deps)
+            or len(set(deps)) != len(deps)
+        ):
+            raise ValueError(f"子代理 {s['id']} 的依赖无效")
+        s["depends_on"] = deps
+        deps_by_id[s["id"]] = deps
+    _check_acyclic(sub_ids, deps_by_id, "部门内部子代理分工存在循环依赖")
+    return subs
+
+
+def _sub_worker_by_id(parent_worker: dict, sid: str) -> dict:
+    for s in parent_worker.get("sub_workers") or []:
+        if s["id"] == sid:
+            return s
+    raise ValueError(f"找不到子代理 {parent_worker['id']}/{sid}")
+
+
+def valid_allow_once_target(state: dict, q: dict) -> bool:
+    if not isinstance(q, dict) or q.get("role") != "execute":
+        return False
+    wid = q.get("worker_id")
+    if not wid:
+        return False
+    try:
+        w = _worker_by_id(state, wid)
+    except ValueError:
+        return False
+    sid = q.get("sub_worker_id")
+    if sid:
+        try:
+            sub = _sub_worker_by_id(w, sid)
+        except ValueError:
+            return False
+        return bool(sub.get("writable")) and sub.get("route") == q.get("route")
+    return bool(w.get("writable")) and w.get("route") == q.get("route")
+
+
 def _worker_by_id(state: dict, wid: str) -> dict:
     for w in state["board"]["workers"]:
         if w["id"] == wid:
@@ -628,7 +1015,153 @@ def _ensure_state_messages(state: dict) -> list[dict]:
     return msgs
 
 
-def detail_payload(state: dict, run_id: str, token: str, hidden: set[str]) -> dict:
+def _sanitize_worker(w: dict) -> dict:
+    clean = {k: v for k, v in w.items() if k not in ("pending_result", "baseline_id")}
+    if "sub_workers" in clean and isinstance(clean["sub_workers"], list):
+        clean["sub_workers"] = [
+            {k: v for k, v in s.items() if k not in ("pending_result", "baseline_id")}
+            for s in clean["sub_workers"]
+        ]
+    return clean
+
+
+def _pending_steering(folder: Path | None) -> list[dict]:
+    if folder is None:
+        return []
+    inbox = folder / "steering.jsonl"
+    if not inbox.is_file():
+        return []
+    items: list[dict] = []
+    try:
+        with FileLock(folder / "steering.lock"):
+            if not inbox.is_file():
+                return []
+            for raw in inbox.read_text(encoding="utf-8", errors="replace").splitlines():
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    obj = json.loads(raw)
+                    if isinstance(obj, dict) and obj.get("id") and obj.get("text"):
+                        items.append(obj)
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    return items
+
+
+def _append_steering(folder: Path, text: str, target: str = "all") -> dict:
+    entry = {
+        "id": uuid4().hex[:12],
+        "at": int(time.time()),
+        "text": text,
+        "target": target or "all",
+    }
+    inbox = folder / "steering.jsonl"
+    with FileLock(folder / "steering.lock"):
+        with inbox.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return entry
+
+
+def _drain_steering(folder: Path, state: dict) -> list[dict]:
+    inbox = folder / "steering.jsonl"
+    if not inbox.is_file():
+        return []
+    raw_items: list[dict] = []
+    with FileLock(folder / "steering.lock"):
+        if not inbox.is_file():
+            return []
+        for raw in inbox.read_text(encoding="utf-8", errors="replace").splitlines():
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict) and obj.get("id") and obj.get("text"):
+                    raw_items.append(obj)
+            except ValueError:
+                continue
+        inbox.unlink(missing_ok=True)
+    if not raw_items:
+        return []
+    notes = state.setdefault("steering_notes", [])
+    seen = {n.get("id") for n in notes if isinstance(n, dict)}
+    applied: list[dict] = []
+    now = int(time.time())
+    workers = state.get("board", {}).get("workers") or []
+    for item in raw_items:
+        if item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        target = str(item.get("target") or "all").strip().lower() or "all"
+        text = str(item["text"]).strip()
+        if not text:
+            continue
+        target_label = "全体/主控"
+        target_worker = None
+        if target != "all":
+            target_worker = next((w for w in workers if w["id"] == target), None)
+            target_label = target_worker["name"] if target_worker else target
+        record = {
+            "id": item["id"],
+            "at": int(item.get("at") or now),
+            "applied_at": now,
+            "target": target,
+            "target_name": target_label,
+            "text": text,
+        }
+        notes.append(record)
+        applied.append(record)
+        note_line = f"【执行中用户实时引导（目标：{target_label}）】{text}"
+        state["user_notes"] = (state.get("user_notes", "") + "\n" + note_line).strip()
+        if target == "all":
+            for w in workers:
+                if w.get("status") != "done":
+                    w["guidance"] = (w.get("guidance", "") + "\n" + note_line).strip()
+                    for sub in w.get("sub_workers") or []:
+                        if sub.get("status") != "done":
+                            sub["guidance"] = (sub.get("guidance", "") + "\n" + note_line).strip()
+        elif target_worker is not None:
+            target_worker["guidance"] = (target_worker.get("guidance", "") + "\n" + note_line).strip()
+            target_worker["messages"].append({"role": "user", "text": f"【中途插话引导】{text}"})
+            for sub in target_worker.get("sub_workers") or []:
+                if sub.get("status") != "done":
+                    sub["guidance"] = (sub.get("guidance", "") + "\n" + note_line).strip()
+        _log_supervision(
+            state,
+            "user_steer",
+            "guided",
+            f"用户中途插话引导（{target_label}）：{text}",
+            worker_id="" if target == "all" else target,
+        )
+    return applied
+
+
+def detail_payload(state: dict, run_id: str, token: str, hidden: set[str], *, folder: Path | None = None) -> dict:
+    workers = state["board"]["workers"]
+    has_pending = any(
+        w.get("pending_result") is not None
+        or any(s.get("pending_result") is not None for s in (w.get("sub_workers") or []))
+        for w in workers
+    )
+    applied_notes = [{**n, "applied": True} for n in (state.get("steering_notes") or [])]
+    seen_ids = {n.get("id") for n in applied_notes}
+    queued_notes = []
+    for item in _pending_steering(folder):
+        if item["id"] in seen_ids:
+            continue
+        target = str(item.get("target") or "all").strip().lower() or "all"
+        tw = next((w for w in workers if w["id"] == target), None)
+        queued_notes.append({
+            "id": item["id"],
+            "at": int(item.get("at") or 0),
+            "target": target,
+            "target_name": "全体/主控" if target == "all" else (tw["name"] if tw else target),
+            "text": item["text"],
+            "applied": False,
+        })
     return {
         "id": run_id,
         "mode": "orchestra",
@@ -641,18 +1174,18 @@ def detail_payload(state: dict, run_id: str, token: str, hidden: set[str]) -> di
             "config": state["config"],
             "plan_text": state.get("plan_text", ""),
             "plan_rounds": state.get("plan_rounds") or [],
+            "steering_notes": [*applied_notes, *queued_notes],
             "board": {
                 **state["board"],
-                "has_pending_results": any(w.get("pending_result") is not None for w in state["board"]["workers"]),
-                "workers": [{k: v for k, v in w.items() if k not in ("pending_result", "baseline_id")}
-                            for w in state["board"]["workers"]],
+                "has_pending_results": has_pending,
+                "workers": [_sanitize_worker(w) for w in workers],
             },
         },
         "gate": True if state["next"] == "complete" else state.get("plan_gate", True),
     }
 
 
-def apply_plan_decision(state: dict, decision: str, text: str = "") -> None:
+def apply_plan_decision(state: dict, decision: str, text: str = "", *, redebate: bool = False) -> None:
     rounds = state.get("plan_rounds") or []
     if (
         state["next"] != "confirm"
@@ -664,6 +1197,13 @@ def apply_plan_decision(state: dict, decision: str, text: str = "") -> None:
     current = rounds[-1]
     if decision == "approved":
         current["decision"] = "approved"
+        if text.strip():
+            note = text.strip()
+            if len(note) > 4000:
+                raise ValueError("附注说明请控制在 4000 字以内")
+            current["approval_note"] = note
+            state["user_notes"] = (state.get("user_notes", "") + "\n用户确认实施附注：" + note).strip()
+            _log_supervision(state, "approve_note", "approved", f"用户附带说明确认实施：{note}")
         state["next"] = "lead_assign"
         state["board"]["phase"] = "assigning"
     elif decision == "cancelled":
@@ -673,7 +1213,7 @@ def apply_plan_decision(state: dict, decision: str, text: str = "") -> None:
     elif decision == "feedback" and text.strip():
         current["decision"] = "feedback"
         current["feedback"] = text.strip()
-        state["next"] = "plan_draft"
+        state["next"] = "plan_draft" if redebate else "plan_revise"
         state["board"]["phase"] = "planning"
     else:
         raise ValueError("请明确选择确认、修改或取消")
@@ -698,8 +1238,19 @@ def control(ws, req: dict) -> dict:
             raise ValueError("本轮任务已更新，请刷新后重试")
         if not active and req.get("token") != version(state):
             raise ValueError("任务状态已更新，请刷新后重试")
-        if op not in ("stop", "retry", "nudge"):
+        if op not in ("stop", "retry", "nudge", "steer"):
             raise ValueError("无效的工位操作")
+        if op == "steer":
+            if not active:
+                raise ValueError("任务当前未在运行，请直接在输入框发送意见或继续任务")
+            if not 1 <= len(text) <= 4000:
+                raise ValueError("请输入 1 至 4000 字的中途引导内容")
+            target = "all"
+            if wid and wid != "all":
+                _worker_by_id(state, wid)
+                target = wid
+            entry = _append_steering(file.parent, text, target=target)
+            return {"updated": True, "steering": entry}
         worker_row = _worker_by_id(state, wid)
         if op == "nudge" and not 1 <= len(text) <= 4000:
             raise ValueError("请输入 1 至 4000 字的纠偏指令")
@@ -708,20 +1259,26 @@ def control(ws, req: dict) -> dict:
             if req.get("executionId") != execution_id or not re.fullmatch("[a-f0-9]{32}", execution_id):
                 raise ValueError("工位尚未启动或已进入下一轮，请刷新后重试")
             session = guarded(file.parent, active["key"] + "-" + execution_id)
-            if op == "stop" and worker_row["status"] == "running" and session.is_dir():
+            if op == "stop" and worker_row["status"] in ("running", "delegating") and session.is_dir():
                 (session / f"{wid}.stop").touch()
+                for sub in worker_row.get("sub_workers") or []:
+                    (session / f"{wid}__{sub['id']}.stop").touch()
                 return {"updated": True}
             raise ValueError("任务正在运行中，请先停止该工位或等当前阶段结束后再重试/纠偏")
         if op == "stop":
             raise ValueError("工位已经停止")
-        if any(w.get("pending_result") is not None for w in state["board"]["workers"]):
+        if any(
+            w.get("pending_result") is not None
+            or any(s.get("pending_result") is not None for s in (w.get("sub_workers") or []))
+            for w in state["board"]["workers"]
+        ):
             raise ValueError("请先继续当前核验或回答工位问题")
         if state["next"] == "input" or state.get("pending_question"):
             raise ValueError("请先回答当前问题，再重试或纠偏")
         if not state["board"].get("outline") or not worker_row.get("instruction"):
             raise ValueError("主控尚未完成有效分工")
         # Not active: modify state and relaunch from execute
-        if state["next"] in ("plan_draft", "plan_critique", "plan_converge", "confirm", "cancelled"):
+        if state["next"] in ("plan_draft", "plan_revise", "plan_critique", "plan_converge", "confirm", "cancelled"):
             raise ValueError("请先确认方案并进入主控执行阶段")
         affected = _dependents_of(state["board"]["workers"], {wid})
         for w in state["board"]["workers"]:
@@ -729,6 +1286,9 @@ def control(ws, req: dict) -> dict:
                 w["status"] = "pending"
                 w["error"] = ""
                 w["retries"] = 0
+                w["delegation_mode"] = ""
+                w["delegation_outline"] = ""
+                w["sub_workers"] = []
                 w.pop("pending_result", None)
                 if w["id"] == wid and op == "nudge":
                     w["guidance"] = text
@@ -802,6 +1362,8 @@ def drive(worker) -> None:
                 on_tick=worker.tick,
             )
             write(attempt / "receipt.json", {**res, "route": route})
+            if _drain_steering(folder, state):
+                save()
             return res, attempt
         finally:
             worker.finish_stage()
@@ -817,7 +1379,8 @@ def drive(worker) -> None:
                 old = state["config"]["workers"]
                 if [{**w, "route": ""} for w in old] != [{**w, "route": ""} for w in clean_cfg["workers"]]:
                     raise ValueError("已分工后不能更改工位或写入权限")
-                for w, spec in zip(state["board"]["workers"], clean_cfg["workers"]):
+                base_rows = [w for w in state["board"]["workers"] if not w.get("dynamic")]
+                for w, spec in zip(base_rows, clean_cfg["workers"]):
                     if w.get("pending_result") and w["route"] != spec["route"]:
                         raise ValueError("请先完成当前工位核验，再切换工位模型")
                     w["route"] = spec["route"]
@@ -835,10 +1398,10 @@ def drive(worker) -> None:
             answer = questions.resolve(state, req)
             action = req["action"]
             if action == "allow_once":
-                target = _worker_by_id(state, q.get("worker_id"))
-                if q["role"] != "execute" or not target["writable"] or target["route"] != q["route"]:
+                if not valid_allow_once_target(state, q):
                     raise ValueError("仅允许提出确认请求的原工位和模型执行")
-                grants[target["id"]] = questions.permit(q, action)
+                grant_key = f"{q['worker_id']}:{q['sub_worker_id']}" if q.get("sub_worker_id") else q["worker_id"]
+                grants[grant_key] = questions.permit(q, action)
                 answer = "此前确认仅适用于当次请求，不可重复使用。"
             state.pop("pending_question", None)
             if action == "end_input":
@@ -849,13 +1412,32 @@ def drive(worker) -> None:
                 return
             resume_stage = q.get("resume_stage") or "execute"
             target_wid = q.get("worker_id") or ""
-            _log_supervision(state, "user_answer", "answered", f"用户答复：{answer}", worker_id=target_wid)
-            if target_wid:
+            target_sid = q.get("sub_worker_id") or ""
+            _log_supervision(
+                state,
+                "user_answer",
+                "answered",
+                f"用户答复：{answer}",
+                worker_id=f"{target_wid}/{target_sid}" if target_sid else target_wid,
+            )
+            if target_wid and target_sid:
+                w = _worker_by_id(state, target_wid)
+                sub = _sub_worker_by_id(w, target_sid)
+                sub["guidance"] = (sub.get("guidance", "") + "\n此前问题：" + q["question"] + "\n用户补充决定：" + answer).strip()
+                sub["messages"].append({"role": "user", "text": answer})
+                sub["status"] = "pending"
+                sub["error"] = ""
+                w["status"] = "delegating"
+            elif target_wid:
                 w = _worker_by_id(state, target_wid)
                 w["guidance"] = (w.get("guidance", "") + "\n此前问题：" + q["question"] + "\n用户补充决定：" + answer).strip()
                 w["messages"].append({"role": "user", "text": answer})
                 w["status"] = "pending"
                 w["error"] = ""
+                if w.get("delegation_mode") == "delegate" and all(s["status"] == "done" for s in (w.get("sub_workers") or [])):
+                    w["delegation_mode"] = ""
+                    w["delegation_outline"] = ""
+                    w["sub_workers"] = []
             else:
                 state["user_notes"] = (state.get("user_notes", "") + "\n用户答复：" + answer).strip()
             state["next"] = resume_stage
@@ -865,7 +1447,7 @@ def drive(worker) -> None:
         if state["next"] == "confirm":
             if not worker.decision:
                 return
-            apply_plan_decision(state, worker.decision, worker.text)
+            apply_plan_decision(state, worker.decision, worker.text, redebate=bool(req.get("redebate")))
             worker.decision = None
             save()
             if state["next"] == "cancelled":
@@ -882,7 +1464,17 @@ def drive(worker) -> None:
                 state["next"] = "lead_assign"
             elif any(w["status"] != "done" for w in state["board"]["workers"]):
                 for w in state["board"]["workers"]:
-                    if w["status"] in ("failed", "stopped", "running"):
+                    subs = w.get("sub_workers") or []
+                    if subs and w.get("delegation_mode") == "delegate" and any(s["status"] != "done" for s in subs):
+                        for s in subs:
+                            if s["status"] in ("failed", "stopped", "running"):
+                                s["status"] = "pending"
+                                s["error"] = ""
+                                s["retries"] = 0
+                        if w["status"] in ("failed", "stopped", "running"):
+                            w["status"] = "delegating"
+                            w["error"] = ""
+                    elif w["status"] in ("failed", "stopped", "running"):
                         w["status"] = "pending"
                         w["error"] = ""
                         w["retries"] = 0
@@ -894,8 +1486,54 @@ def drive(worker) -> None:
         # 4. Main durable state loop
         while state["next"] not in ("confirm", "input", "paused", "complete", "cancelled"):
             ensure_not_stopped()
+            if _drain_steering(folder, state):
+                save()
             stage = state["next"]
             cfg = state["config"]
+
+            if stage == "plan_revise":
+                state["board"]["phase"] = "planning"
+                rounds = state["plan_rounds"]
+                latest_fb = next((r["feedback"] for r in reversed(rounds) if r.get("feedback")), "")
+                prev_plan = state.get("plan_text", "")
+                prompt = (
+                    f"当前阶段：方案快速修订（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
+                    f"{ctx_line}{state.get('prior_context', '')}"
+                    f"原始任务：\n{state['task']}\n"
+                    f"当前已会审收敛的方案：\n{prev_plan}\n"
+                    f"用户最新修改意见或追问：\n{latest_fb}\n"
+                    + (f"用户补充引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + "请在不推翻既有共识的前提下：\n"
+                    "1. 先在开头简明直接回应用户的追问或修改要求；\n"
+                    "2. 基于当前方案做针对性修订，输出更新后的完整可执行方案（保留原本已达成共识且未被要求修改的部分，仅调整受影响的章节）。\n"
+                    "最终只输出 JSON，status 为 ready，summary 用中文 Markdown。"
+                )
+                res, attempt = call_single("plan_revise", cfg["plan_lead"], prompt, ["ready"], writable=False)
+                ver = len(rounds) + 1
+                note = _save_note(folder, attempt, f"快速修订方案 v{ver}", res["status"], res["summary"])
+                entry = {
+                    "route": cfg["plan_lead"],
+                    "summary": res["summary"],
+                    "note": note,
+                    "activity": saved_activity(attempt),
+                }
+                rounds.append(
+                    {
+                        "version": ver,
+                        "mode": "fast",
+                        "draft": entry,
+                        "critiques": [],
+                        "debates": [],
+                        "final": entry,
+                        "decision": None,
+                        "feedback": "",
+                    }
+                )
+                state["plan_text"] = res["summary"]
+                state["next"] = "confirm"
+                state["board"]["phase"] = "confirm"
+                save()
+                continue
 
             if stage == "plan_draft":
                 state["board"]["phase"] = "planning"
@@ -954,6 +1592,9 @@ def drive(worker) -> None:
 
                 for d_idx in range(len(debates) + 1, target_debates + 1):
                     ensure_not_stopped()
+                    if _drain_steering(folder, state):
+                        save()
+                    live_notes = f"用户中途实时补充引导（必须优先吸收）：\n{state['user_notes']}\n" if state.get("user_notes") else ""
                     if d_idx > 1:
                         prev_debate = debates[-1]
                         prev_crit_txt = "\n\n".join(
@@ -965,6 +1606,7 @@ def drive(worker) -> None:
                             f"当前阶段：方案多轮互辩 · 第 {d_idx}/{target_debates} 轮回应与修订（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
                             f"{ctx_line}{state.get('prior_context', '')}"
                             f"原始任务：\n{state['task']}\n"
+                            f"{live_notes}"
                             f"上一轮方案：\n{proposal_text}\n"
                             f"红队质疑与补充：\n{prev_crit_txt}\n"
                             "请逐条回应红队质疑（说明采纳了哪些、保留了哪些分歧及理由），给出更新后的修订方案供下一轮检验。\n"
@@ -1011,6 +1653,7 @@ def drive(worker) -> None:
                             f"当前阶段：方案红队审查（审查员 #{idx + 1} · 第 {rnum}/{target_debates} 轮讨论，严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
                             f"{ctx_line}{state.get('prior_context', '')}"
                             f"原始任务：\n{state['task']}\n"
+                            f"{live_notes}"
                             f"当前待审方案（来自 {cfg['plan_lead']}）：\n{prop}\n"
                             "请你站在独立技术审稿人与红队挑战者立场核查该方案与实际代码库：\n"
                             "1. 指出与项目现状矛盾或未经证实的假设；\n"
@@ -1095,7 +1738,8 @@ def drive(worker) -> None:
                     f"当前阶段：方案收敛定稿（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
                     f"{ctx_line}{state.get('prior_context', '')}"
                     f"原始任务：\n{state['task']}\n"
-                    f"多模型共 {len(debates) or 1} 轮讨论记录：\n{debate_history[-18000:]}\n"
+                    + (f"用户中途实时补充引导（必须吸收进最终方案）：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + f"多模型共 {len(debates) or 1} 轮讨论记录：\n{debate_history[-18000:]}\n"
                     f"后续已配置的子代理工位：\n{worker_specs}\n"
                     "请综合所有轮次的讨论结果，输出**完整、独立可执行**的最终方案供用户确认拍板，必须明确列出：\n"
                     "1. **多模型共识**：各方一致确认的结论与架构原则；\n"
@@ -1124,9 +1768,18 @@ def drive(worker) -> None:
 
             if stage == "lead_assign":
                 state["board"]["phase"] = "assigning"
+                installed_backends = {k for k in ("codex", "agy", "claude", "gemini") if shutil.which(k)}
+                allow_extra = bool(cfg.get("allow_dynamic_workers"))
                 worker_list = "\n".join(
-                    f"- worker_id={w['id']} | 名称={w['name']} | 类型={w['kind']} | 权限={'可写' if w['writable'] else '只读'} | 模型={w['route']}"
+                    f"- worker_id={w['id']} | 名称={w['name']} | 类型={w['kind']} | 权限={'可写' if w['writable'] else '只读'} | 可再分派={'是' if w.get('can_delegate') else '否'} | 模型={w['route']}"
                     for w in cfg["workers"]
+                )
+                extra_clause = (
+                    f"5. 除上述固定核心工位外，如任务确有需要，可在 extra_workers 中按需动态增设最多 {MAX_EXTRA_WORKERS} 个额外第 2 层部门工位（无必要则填 []）；"
+                    f"额外工位必须使用本机已安装客户端（{', '.join(sorted(installed_backends)) or 'codex'}），可写工位必须指定具体相对目录白名单，并决定 can_delegate 是否允许该部门再拆出第 3 层子代理；\n"
+                    "6. summary 用中文 Markdown 简述固定工位与动态增设部门的分工、依赖关系与监工验收重点。\n"
+                    if allow_extra
+                    else "5. summary 用中文 Markdown 简述分工、依赖关系与监工验收重点。\n"
                 )
                 base_prompt = (
                     f"当前阶段：主控拆单分工（只读，不直接写业务代码）。工作目录：{project}\n"
@@ -1134,16 +1787,17 @@ def drive(worker) -> None:
                     f"原始任务：\n{state['task']}\n"
                     f"用户已确认的最终方案：\n{state['plan_text']}\n"
                     f"用户补充：{state.get('user_notes', '')}\n"
-                    f"可用子代理工位清单：\n{worker_list}\n"
-                    "请你作为执行主控，将已确认方案精准拆分为上述每个工位的执行工单：\n"
-                    "1. plan_tasks 必须覆盖清单中每一个 worker_id；\n"
-                    "2. depends_on 声明前置依赖的 worker_id 列表（严禁环路；例如汇报/文档撰写如需依赖后端真实代码与测试结果，必须把 backend 放入 depends_on）；\n"
+                    f"固定核心部门工位清单：\n{worker_list}\n"
+                    "请你作为第 1 层执行主控，将已确认方案精准拆分为第 2 层部门工单：\n"
+                    "1. plan_tasks 必须覆盖上述固定清单中的每一个 worker_id；\n"
+                    "2. depends_on 声明前置依赖的 worker_id 列表（严禁环路；例如汇报/文档撰写如需依赖后端或新增实现部门的真实代码与测试结果，必须把它们放入 depends_on）；\n"
                     "3. allowed_paths 列出该工位允许修改的相对目录/文件前缀白名单（只读工位填 []；可写工位必须填具体相对路径，不能填根目录或通配符）；\n"
                     "4. verify_cmd 填写该工位完成后应自检的验证命令（无则填 \"\"）；\n"
-                    "5. summary 用中文 Markdown 简述分工、依赖关系与监工验收重点。\n"
-                    "严格按 JSON Schema 输出，status 为 ready。"
+                    + extra_clause
+                    + "严格按 JSON Schema 输出，status 为 ready。"
                 )
                 assigned = None
+                extra_records: list[dict] = []
                 last_err = ""
                 outline = ""
                 for attempt_idx in range(2):
@@ -1154,11 +1808,21 @@ def drive(worker) -> None:
                         prompt,
                         ["ready"],
                         writable=False,
-                        extra_schema=PLAN_ASSIGN_SCHEMA,
+                        extra_schema=PLAN_ASSIGN_WITH_EXTRA_SCHEMA if allow_extra else PLAN_ASSIGN_SCHEMA,
                     )
                     outline = res["summary"]
                     try:
-                        assigned = normalize_assignments(res.get("plan_tasks") or [], cfg["workers"])
+                        if allow_extra:
+                            assigned, extra_records = normalize_assignments_with_extras(
+                                res.get("plan_tasks") or [],
+                                res.get("extra_workers") or [],
+                                cfg["workers"],
+                                installed_backends,
+                                default_route=cfg["lead"],
+                            )
+                        else:
+                            assigned = normalize_assignments(res.get("plan_tasks") or [], cfg["workers"])
+                            extra_records = []
                         break
                     except ValueError as exc:
                         last_err = str(exc)
@@ -1170,7 +1834,8 @@ def drive(worker) -> None:
                     return
 
                 by_wid = {t["worker_id"]: t for t in assigned}
-                for w in state["board"]["workers"]:
+                base_rows = [_make_worker_record(w, depth=2, dynamic=False) for w in cfg["workers"]]
+                for w in base_rows:
                     spec = by_wid[w["id"]]
                     w.update(
                         status="pending",
@@ -1178,15 +1843,17 @@ def drive(worker) -> None:
                         depends_on=spec["depends_on"],
                         allowed_paths=spec["allowed_paths"],
                         verify_cmd=spec["verify_cmd"],
-                        guidance="",
-                        retries=0,
-                        error="",
-                        changed_files=[],
-                        out_of_scope_files=[],
-                        diff_summary="",
                     )
+                state["board"]["workers"] = [*base_rows, *extra_records]
                 state["board"]["outline"] = outline
                 state["board"]["outline_activity"] = saved_activity(attempt)
+                if extra_records:
+                    _log_supervision(
+                        state,
+                        "dynamic_workers",
+                        "added",
+                        "主控按方案动态增设部门工位：" + "、".join(f"{e['name']}({e['id']})" for e in extra_records),
+                    )
                 _log_supervision(state, "assign", "ready", outline)
                 state["next"] = "execute"
                 state["board"]["phase"] = "executing"
@@ -1215,7 +1882,8 @@ def drive(worker) -> None:
                     f"当前阶段：主控汇总整合（只读，不修改业务代码）。工作目录：{project}\n"
                     f"{ctx_line}原始任务：\n{state['task']}\n"
                     f"已确认方案：\n{state['plan_text']}\n"
-                    f"各子代理完工汇报：\n{worker_reports}\n"
+                    + (f"用户补充与实时插话引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + f"各子代理完工汇报：\n{worker_reports}\n"
                     "请核对所有子代理交付物是否覆盖已确认方案，产出清晰的《交付物汇总》，包含：\n"
                     "1. 各工位完成情况与关键文件路径；\n"
                     "2. 已运行的测试/验证结果；\n"
@@ -1326,7 +1994,8 @@ def drive(worker) -> None:
                 prompt = (
                     f"当前阶段：主控定向返工派发（只读）。工作目录：{project}\n"
                     f"独立终审意见（状态 {last_audit['status']}）：\n{last_audit['summary']}\n"
-                    f"现有工位：\n{worker_list}\n"
+                    + (f"用户最新补充与实时引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + f"现有工位：\n{worker_list}\n"
                     "请只选择需要返工的工位写入 rework_targets，给出精确修复指令（不要无故重跑未受影响的工位；若上游返工，依赖它的下游会自动同步刷新）。\n"
                     "严格按 JSON Schema 输出，status 为 ready。"
                 )
@@ -1356,6 +2025,9 @@ def drive(worker) -> None:
                         w["status"] = "pending"
                         w["error"] = ""
                         w["retries"] = 0
+                        w["delegation_mode"] = ""
+                        w["delegation_outline"] = ""
+                        w["sub_workers"] = []
                         if w["id"] in chosen:
                             w["guidance"] = f"【终审返工第 {state['board']['audit_round']} 轮】\n{chosen[w['id']]}"
                         else:
@@ -1388,7 +2060,13 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
     hc_bin = shutil.which("hc") if use_hc else None
     clients = {
         parse_route(r)[0]: shutil.which(parse_route(r)[0])
-        for r in [cfg["lead"], *(w["route"] for w in workers)]
+        for r in [
+            cfg["lead"],
+            *(w["route"] for w in workers),
+            *(w["sub_route"] for w in workers if w.get("sub_route")),
+            *(s["route"] for w in workers for s in (w.get("sub_workers") or [])),
+            *(k + ":default" for k in ("codex", "agy", "claude", "gemini") if shutil.which(k)),
+        ]
     }
     conf = {
         "project": str(project),
@@ -1398,8 +2076,8 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
         "pid": os.getpid(),
     }
     write(session / "config.json", conf)
-    worker_timeout = int(os.environ.get("FUGUE_ORCHESTRA_WORKER_TIMEOUT", "900"))
-    stall_timeout = int(os.environ.get("FUGUE_ORCHESTRA_STALL_TIMEOUT", "300"))
+    worker_timeout = int(os.environ.get("FUGUE_ORCHESTRA_WORKER_TIMEOUT", "14400"))
+    stall_timeout = int(os.environ.get("FUGUE_ORCHESTRA_STALL_TIMEOUT", "1800"))
     # Keep an interrupted writable turn's baseline until the scope check succeeds.
     # Never silently turn an unchecked write into the next attempt's baseline.
     def baseline_file(w):
@@ -1478,7 +2156,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                         raise ValueError("工位写入路径包含符号链接，请使用真实项目路径")
                 before = snapshot_files(project)
                 w["baseline_id"] = uuid4().hex
-                write(baseline_file(w), before)
+                _write_compact(baseline_file(w), before)
                 save()
         trackers: dict[str, tuple[Activity, Path, float]] = {}
         futures = {}
@@ -1557,21 +2235,350 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                     if log_bytes > last_log_bytes.get(wid, 0):
                         last_log_bytes[wid] = log_bytes
                         last_activity_at[wid] = now_mono
-                    if now_mono - start_times[wid] > worker_timeout:
+                    if worker_timeout > 0 and now_mono - start_times[wid] > worker_timeout:
                         (session / f"{wid}.stop").touch()
                         w["error"] = f"工位运行超过 {worker_timeout} 秒超时，已中断，等待重试"
                         changed = True
-                    elif now_mono - last_activity_at[wid] > stall_timeout:
+                    elif stall_timeout > 0 and now_mono - last_activity_at[wid] > stall_timeout:
                         (session / f"{wid}.stop").touch()
                         w["error"] = f"工位连续 {stall_timeout} 秒无活动输出，已中断，等待重试"
                         changed = True
+                if _drain_steering(folder, state):
+                    changed = True
                 if changed:
                     save()
                 if worker.stop.exists() and not futures:
                     raise KeyboardInterrupt
+    def pause_sub(parent_w, sub, error, status="failed"):
+        sub.update(status=status, error=error)
+        parent_w.update(status=status, error=f"子代理「{sub['name']}」：{error}")
+        state["next"] = state["board"]["phase"] = "paused"
+        _log_supervision(state, "sub_worker_check", status, error, worker_id=f"{parent_w['id']}/{sub['id']}")
+        save()
+
+    def build_sub_prompt(parent_w: dict, sub: dict) -> str:
+        sibling_blocks = []
+        for dep_id in sub.get("depends_on") or []:
+            up = _sub_worker_by_id(parent_w, dep_id)
+            last_reply = next((m.get("text", "") for m in reversed(up.get("messages") or []) if m.get("role") != "user"), "")
+            sibling_blocks.append(
+                f"### 同部门上游子代理：{up['name']}（{up['id']}）\n"
+                f"- 产出摘要：\n{last_reply[:3000]}\n"
+                f"- 文件变更：\n{up.get('diff_summary') or '（无文件变动）'}"
+            )
+        parent_up = _upstream_context(state, parent_w)
+        scope_note = (
+            "允许改动的目录/文件范围：" + ", ".join(sub["allowed_paths"])
+            if sub.get("allowed_paths")
+            else "无写入权限"
+        )
+        mode_rule = (
+            "严格只读分析，禁止修改任何项目文件，禁止执行终端/Bash 命令。"
+            if not sub["writable"]
+            else f"你可以在允许范围内修改文件并运行验证命令。{scope_note}，严禁修改范围外的无关文件。"
+        )
+        verify_note = f"\n建议验证命令：{sub['verify_cmd']}" if sub.get("verify_cmd") else ""
+        guidance_note = f"\n【部门/用户最新指令】：\n{sub['guidance']}" if sub.get("guidance") else ""
+        return (
+            f"当前层级：第 {MAX_DEPTH} 层叶子执行子代理（不可再派生下级代理）。\n"
+            f"所属部门：{parent_w['name']}（{parent_w['id']}） · 子代理：{sub['name']}（{sub['id']}）。工作目录：{project}\n"
+            f"{ctx_line}原始任务：\n{state['task']}\n"
+            f"已确认方案：\n{state['plan_text']}\n"
+            f"部门总任务：{parent_w['instruction']}\n"
+            f"分配给你的子任务：\n{sub['instruction']}{verify_note}\n"
+            + (f"部门上游证据：\n{parent_up}\n" if parent_up else "")
+            + (f"同部门上游子代理产出：\n" + "\n\n".join(sibling_blocks) + "\n" if sibling_blocks else "")
+            + guidance_note
+            + f"\n执行纪律：{mode_rule}\n"
+            + questions.RULES
+            + (questions.WRITE_RULES if sub["writable"] else "")
+            + "\n完成用 done，遇到阻塞/风险用 escalate，需人工补充信息用 needs_input。"
+            "summary 用中文 Markdown 写明你实际做了什么、改了哪些文件、运行了什么检查和结果。"
+            + grants.pop(f"{parent_w['id']}:{sub['id']}", "")
+        )
+
+    def execute_sub_batch(parent_w: dict, batch: list[dict]) -> None:
+        for sub in batch:
+            if sub["writable"]:
+                if not sub.get("allowed_paths"):
+                    raise ValueError("第 3 层可写子代理缺少改动范围")
+                for rel in sub["allowed_paths"]:
+                    if not _path_within(rel, parent_w["allowed_paths"]):
+                        raise ValueError("第 3 层子代理路径超出父部门范围")
+                    path = project / _scope_path(rel)
+                    if path.resolve() != path:
+                        raise ValueError("子代理写入路径包含符号链接，请使用真实项目路径")
+                before = snapshot_files(project)
+                sub["baseline_id"] = uuid4().hex
+                _write_compact(baseline_file(sub), before)
+                save()
+        trackers: dict[str, tuple[Activity, Path, float]] = {}
+        futures = {}
+        start_times: dict[str, float] = {}
+        last_activity_at: dict[str, float] = {}
+        last_log_bytes: dict[str, int] = {}
+
+        with ThreadPoolExecutor(max_workers=max(1, len(batch))) as pool:
+            for sub in batch:
+                stop_id = f"{parent_w['id']}__{sub['id']}"
+                slot = f"{stop_id}-{uuid4().hex[:8]}"
+                slot_dir = session / slot
+                slot_dir.mkdir(parents=True, exist_ok=True)
+                statuses = ["done", "escalate", *questions.QUESTIONS] if sub["writable"] else ["done", "escalate", "needs_input"]
+                write(
+                    slot_dir / "request.json",
+                    {
+                        "worker_id": stop_id,
+                        "route": sub["route"],
+                        "writable": sub["writable"],
+                        "prompt": build_sub_prompt(parent_w, sub),
+                        "statuses": statuses,
+                    },
+                )
+                (session / f"{stop_id}.stop").unlink(missing_ok=True)
+                now = time.time()
+                sub.update(status="running", error="", started=int(now), ended=0, activity=None)
+                start_times[sub["id"]] = time.monotonic()
+                last_activity_at[sub["id"]] = time.monotonic()
+                last_log_bytes[sub["id"]] = 0
+                trackers[sub["id"]] = (Activity(slot_dir / "turn"), slot_dir / "turn", now)
+                if use_hc and hc_bin:
+                    fut = pool.submit(_hc_terminal, hc_bin, project, session, slot, parent_w.get("terminal") or state["board"].get("terminal", ""))
+                else:
+                    fut = pool.submit(_run_child_slot_inline, session, slot)
+                futures[fut] = sub
+            worker.update(
+                stage="execute",
+                route=",".join(s["route"] for s in batch),
+                started=int(time.time()),
+                activity=None,
+            )
+            save()
+
+            while futures:
+                if worker.stop.exists() or (session / f"{parent_w['id']}.stop").exists():
+                    for sub in list(futures.values()):
+                        (session / f"{parent_w['id']}__{sub['id']}.stop").touch()
+                done_set, _ = wait(futures, timeout=0.35, return_when=FIRST_COMPLETED)
+                changed = False
+                now_mono = time.monotonic()
+                for fut in done_set:
+                    sub = futures.pop(fut)
+                    tracker, _, _ = trackers.pop(sub["id"])
+                    sub["activity"] = tracker.snapshot(finished=True)
+                    sub["ended"] = int(time.time())
+                    try:
+                        res = fut.result()
+                    except Exception as exc:
+                        res = {"error": (str(exc) or "第 3 层子代理运行异常")[:500]}
+                    stop_id = f"{parent_w['id']}__{sub['id']}"
+                    if (session / f"{stop_id}.stop").exists() or (session / f"{parent_w['id']}.stop").exists():
+                        res = {"stopped": True, "error": sub.get("error") or "子代理已停止"}
+                    sub.update(status="checking", pending_result=res)
+                    changed = True
+
+                for sid, (tracker, turn_dir, _) in list(trackers.items()):
+                    sub = _sub_worker_by_id(parent_w, sid)
+                    recent = tracker.snapshot()
+                    if sub.get("activity") != recent:
+                        sub["activity"] = recent
+                        changed = True
+                    log_bytes = sum(
+                        (turn_dir / fn).stat().st_size
+                        for fn in ("stdout.log", "stderr.log")
+                        if (turn_dir / fn).is_file()
+                    )
+                    if log_bytes > last_log_bytes.get(sid, 0):
+                        last_log_bytes[sid] = log_bytes
+                        last_activity_at[sid] = now_mono
+                    stop_id = f"{parent_w['id']}__{sid}"
+                    if worker_timeout > 0 and now_mono - start_times[sid] > worker_timeout:
+                        (session / f"{stop_id}.stop").touch()
+                        sub["error"] = f"子代理运行超过 {worker_timeout} 秒超时，已中断"
+                        changed = True
+                    elif stall_timeout > 0 and now_mono - last_activity_at[sid] > stall_timeout:
+                        (session / f"{stop_id}.stop").touch()
+                        sub["error"] = f"子代理连续 {stall_timeout} 秒无活动输出，已中断"
+                        changed = True
+                if _drain_steering(folder, state):
+                    changed = True
+                if changed:
+                    save()
+                if worker.stop.exists() and not futures:
+                    raise KeyboardInterrupt
+
+    def drive_department(w: dict) -> str:
+        """Return 'direct' (run w directly), 'ready' (w integrated into pending_result), or 'halt' (paused/input)."""
+        if _drain_steering(folder, state):
+            save()
+        installed_backends = {k for k in ("codex", "agy", "claude", "gemini") if shutil.which(k)}
+        if not w.get("delegation_mode"):
+            if not w.get("can_delegate") or int(w.get("depth", 2)) >= MAX_DEPTH:
+                w["delegation_mode"] = "direct"
+                return "direct"
+            upstream = _upstream_context(state, w)
+            default_sub = w.get("sub_route") or w["route"]
+            base_plan_prompt = (
+                f"当前阶段：第 2 层部门主管拆单评估（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
+                f"部门名称：{w['name']}（worker_id={w['id']} · 权限={'可写' if w['writable'] else '只读'} · 允许路径={w.get('allowed_paths') or []}）\n"
+                f"原始任务：\n{state['task']}\n"
+                f"已确认方案：\n{state['plan_text']}\n"
+                f"上级主控分配给本部门的任务：\n{w['instruction']}\n"
+                + (f"用户补充与实时插话引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                + (f"上游部门证据：\n{upstream}\n" if upstream else "")
+                + (f"最新纠偏/补充指令：\n{w['guidance']}\n" if w.get("guidance") else "")
+                + f"请决定本部门如何执行：\n"
+                f"- 若任务较集中、直接完成更高效：返回 mode=\"direct\"，sub_tasks=[]；\n"
+                f"- 若任务较大、适合拆给多个专职子代理：返回 mode=\"delegate\"，在 sub_tasks 拆出 1 至 {MAX_SUB_WORKERS} 个第 {MAX_DEPTH} 层叶子子代理（第 {MAX_DEPTH} 层不可再派生下级代理）：\n"
+                f"  1. 每个可写子代理的 allowed_paths 必须是本部门路径 {w.get('allowed_paths') or []} 的子集；只读部门只能创建只读子代理（allowed_paths=[]）；\n"
+                f"  2. route 可留空（默认继承 {default_sub}），或选用本机已安装客户端（{', '.join(sorted(installed_backends)) or 'codex'}）；\n"
+                f"  3. depends_on 声明同部门子代理间的先后依赖（严禁环路）。\n"
+                "严格按 JSON Schema 输出，status 为 ready，summary 用中文简述评估结论。"
+            )
+            subs = None
+            last_err = ""
+            outline = ""
+            chosen_mode = "direct"
+            for _ in range(2):
+                prompt = base_plan_prompt + (f"\n上次部门拆单校验失败：{last_err}，请修正。" if last_err else "")
+                res, _ = call_single(
+                    "dept_plan",
+                    w["route"],
+                    prompt,
+                    ["ready"],
+                    writable=False,
+                    extra_schema=DEPT_PLAN_SCHEMA,
+                )
+                outline = res["summary"]
+                chosen_mode = res.get("mode") or "direct"
+                if chosen_mode == "direct":
+                    subs = []
+                    break
+                try:
+                    subs = normalize_sub_tasks(res.get("sub_tasks") or [], w, installed_backends)
+                    break
+                except ValueError as exc:
+                    last_err = str(exc)
+            if subs is None:
+                pause(w, f"部门「{w['name']}」连续两次子代理拆单无效，已暂停。{last_err}")
+                return "halt"
+            if chosen_mode == "direct":
+                w["delegation_mode"] = "direct"
+                _log_supervision(state, "dept_plan", "direct", f"部门「{w['name']}」选择直接实施：{outline}", worker_id=w["id"])
+                save()
+                return "direct"
+            w["delegation_mode"] = "delegate"
+            w["delegation_outline"] = outline
+            w["sub_workers"] = subs
+            w["status"] = "delegating"
+            _log_supervision(
+                state,
+                "dept_delegate",
+                "delegate",
+                f"部门「{w['name']}」拆出 {len(subs)} 个第 {MAX_DEPTH} 层子代理（{', '.join(s['name'] for s in subs)}）：{outline}",
+                worker_id=w["id"],
+            )
+            save()
+
+        if w.get("delegation_mode") != "delegate":
+            return "direct"
+
+        # Drive Layer-3 leaf sub-agents inside department w
+        subs = w["sub_workers"]
+        while True:
+            if worker.stop.exists():
+                raise KeyboardInterrupt
+            if all(s["status"] == "done" for s in subs):
+                sub_reports = "\n\n".join(
+                    f"### 子代理：{s['name']}（{s['id']} · {s['route']}）\n"
+                    f"- 改动文件：{', '.join(s.get('changed_files') or []) or '无'}\n"
+                    f"- 产出摘要：\n{(s['messages'][-1]['text'] if s.get('messages') else '')[:2800]}\n"
+                    f"- 工作区差异：\n{(s.get('diff_summary') or '')[:1200]}"
+                    for s in subs
+                )
+                integ_prompt = (
+                    f"当前阶段：第 2 层部门汇总交付（严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
+                    f"部门：{w['name']}（{w['id']}）\n"
+                    f"上级分配任务：{w['instruction']}\n"
+                    + (f"用户补充与实时插话引导：\n{state['user_notes']}\n" if state.get("user_notes") else "")
+                    + f"下属第 {MAX_DEPTH} 层子代理全部完成，交付结果如下：\n{sub_reports}\n"
+                    "请整合全部子代理产出，向上级主控提交本部门的完整交付报告（含改动文件清单、验证结果和剩余注意点）。\n"
+                    "最终只输出 JSON，status 为 done，summary 用中文 Markdown。"
+                )
+                dept_res, _ = call_single("dept_integrate", w["route"], integ_prompt, ["done"], writable=False)
+                all_changed = sorted({p for s in subs for p in (s.get("changed_files") or [])})
+                w["changed_files"] = all_changed
+                w["out_of_scope_files"] = []
+                w["diff_summary"] = collect_diff_summary(project, all_changed) if all_changed else ""
+                w.update(status="checking", pending_result={"status": "done", "summary": dept_res["summary"]})
+                _log_supervision(state, "dept_integrate", "done", dept_res["summary"], worker_id=w["id"])
+                save()
+                return "ready"
+
+            checking_subs = [s for s in subs if s.get("pending_result") is not None]
+            if not checking_subs:
+                ready_subs = [
+                    s for s in subs
+                    if s["status"] == "pending" and all(_sub_worker_by_id(w, dep)["status"] == "done" for dep in (s.get("depends_on") or []))
+                ]
+                if not ready_subs:
+                    pause(w, f"部门「{w['name']}」存在未完成的第 {MAX_DEPTH} 层子代理，已暂停。")
+                    return "halt"
+                execute_sub_batch(w, [s for s in ready_subs if not s["writable"]] or ready_subs[:1])
+                continue
+
+            for sub in checking_subs:
+                res = sub["pending_result"]
+                if res.get("terminal"):
+                    sub["terminal"] = res["terminal"]
+                if sub.get("baseline_id"):
+                    violations = changed_since_start(sub)
+                    if violations:
+                        pause_sub(w, sub, "检测到第 3 层子代理越界修改，请先人工核对并还原后继续：" + "、".join(violations[:12]))
+                        return "halt"
+                    sub["diff_summary"] = collect_diff_summary(project, sub["changed_files"])
+                    release_baseline(sub)
+                status = res.get("status")
+                if res.get("stopped") or res.get("error") or not res.get("summary"):
+                    sub.pop("pending_result")
+                    pause_sub(w, sub, res.get("error") or "第 3 层子代理未返回有效结果", "stopped" if res.get("stopped") else "failed")
+                    return "halt"
+                if status in questions.QUESTIONS:
+                    q = questions.pending(res, "execute", sub["route"])
+                    q.update(worker_id=w["id"], sub_worker_id=sub["id"], resume_stage="execute")
+                    sub.pop("pending_result")
+                    sub["messages"].append({"role": "worker", "route": sub["route"], "text": res["summary"], "activity": sub.get("activity")})
+                    sub["status"] = "input"
+                    w["status"] = "input"
+                    state["pending_question"] = q
+                    state["next"] = state["board"]["phase"] = "input"
+                    save()
+                    return "halt"
+                if status != "done":
+                    sub.pop("pending_result")
+                    pause_sub(w, sub, "第 3 层子代理尚未完成：" + res["summary"][:400])
+                    return "halt"
+                sub.pop("pending_result")
+                sub["messages"].append({"role": "worker", "route": sub["route"], "text": res["summary"], "activity": sub.get("activity")})
+                sub["status"] = "done"
+                sub["error"] = ""
+                sub["guidance"] = ""
+                _log_supervision(state, "sub_done", "done", f"第 3 层子代理「{sub['name']}」完成交付", worker_id=f"{w['id']}/{sub['id']}")
+                save()
+
     try:
         # On restart, verify a previously interrupted turn before dispatching *any* new work.
         for w in workers:
+            for sub in w.get("sub_workers") or []:
+                if sub.get("baseline_id"):
+                    violations = changed_since_start(sub)
+                    if violations:
+                        pause_sub(w, sub, "检测到第 3 层子代理越界修改，请先人工核对并还原后继续：" + "、".join(violations[:12]))
+                        return
+                    if sub.get("pending_result") is None:
+                        release_baseline(sub)
+                if sub["status"] == "running":
+                    sub["status"] = "pending"
             if w.get("baseline_id"):
                 violations = changed_since_start(w)
                 if violations:
@@ -1585,16 +2592,34 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
         while True:
             if worker.stop.exists():
                 raise KeyboardInterrupt
+            if _drain_steering(folder, state):
+                save()
             if all(w["status"] == "done" for w in workers):
                 state["next"] = "lead_integrate"
                 return
             checking = [w for w in workers if w.get("pending_result") is not None]
             if not checking:
+                delegating = [w for w in workers if w["status"] == "delegating"]
+                if delegating:
+                    outcome = drive_department(delegating[0])
+                    if outcome == "halt":
+                        return
+                    continue
                 ready = [w for w in workers if w["status"] == "pending" and all(
                     _worker_by_id(state, dep)["status"] == "done" for dep in w["depends_on"])]
                 if not ready:
                     state["next"] = state["board"]["phase"] = "paused"
                     return
+                # Check if a ready department should evaluate/run Layer-3 delegation first
+                delegable = [
+                    w for w in ready
+                    if w.get("can_delegate") and int(w.get("depth", 2)) < MAX_DEPTH and w.get("delegation_mode") != "direct"
+                ]
+                if delegable:
+                    outcome = drive_department(delegable[0])
+                    if outcome == "halt":
+                        return
+                    continue
                 # Read-only work can overlap. Each writer gets a separate snapshot.
                 execute_batch([w for w in ready if not w["writable"]] or ready[:1])
                 continue
@@ -1634,12 +2659,19 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                     return
 
                 state["board"]["phase"] = "supervising"
+                _drain_steering(folder, state)
                 save()
                 remaining = ", ".join(f"{x['id']}({x['status']})" for x in workers)
+                steer_block = (
+                    f"用户补充与实时中途插话引导（必须核验该工位是否已满足；若遗漏请立即给出 nudge 纠偏指令）：\n{state['user_notes']}\n"
+                    if state.get("user_notes")
+                    else ""
+                )
                 sup_prompt = (
                     f"当前阶段：主控监工裁决（只读）。工作目录：{project}\n"
                     f"被检查工位：{w['name']}（{w['id']} · {w['route']} · 已重试 {w['retries']}/{MAX_SUPERVISE_FIXES} 次）\n"
                     f"分配任务：{w['instruction']}\n"
+                    f"{steer_block}"
                     "本轮事件：工位提交结果，请核验交付物与验收标准。\n"
                     f"子代理输出：\n{(res.get('summary') or '（无摘要）')[:3500]}\n"
                     f"工作区真实变动：\n{w['diff_summary'] or '（无变动）'}\n"
@@ -1679,6 +2711,9 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                         w["status"] = "pending"
                         w["error"] = ""
                         w["guidance"] = guidance or sup_res["summary"]
+                        w["delegation_mode"] = ""
+                        w["delegation_outline"] = ""
+                        w["sub_workers"] = []
                     else:
                         w["status"] = "failed"
                         w["error"] = f"主控纠偏达到上限（{MAX_SUPERVISE_FIXES} 次）：{sup_res['summary'][:300]}"
@@ -1712,7 +2747,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
 if __name__ == "__main__":
     os.umask(0o077)
     sess_dir, slot_name = Path(sys.argv[1]), sys.argv[2]
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}-[0-9a-f]{8}", slot_name) or sess_dir.resolve() != sess_dir:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,65}-[0-9a-f]{8}", slot_name) or sess_dir.resolve() != sess_dir:
         raise ValueError("无效子代理槽位")
     res = _run_child_slot_inline(sess_dir, slot_name)
     write(sess_dir / slot_name / "result.json", res)
