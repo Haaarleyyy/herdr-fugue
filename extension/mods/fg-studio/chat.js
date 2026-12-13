@@ -5,7 +5,7 @@ import { activityPanel } from "./activity.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, Textarea } from "gpui-base";
 import { theme, run, notify } from "herdr";
-import { AGENTS,agentPicker,MODES, ROLES, PHASE, line, glyph, provider, clickable, button, gap, logo, scroll, elapsed, leaf, presetName, caption } from "./ui.js";
+import { AGENTS,agentPicker,MODES, ROLES, PHASE, line, glyph, provider, clickable, button, gap, logo, scroll, elapsed, leaf, presetName, caption, family, effortLabel } from "./ui.js";
 
 const starters=[
   ["book","了解项目","ask","请梳理这个项目的用途、目录结构和启动方式，指出最值得先读的三个文件。"],
@@ -17,6 +17,10 @@ const phaseName=(d,role)=>d.detail?.mode==="ask"?"分析":d.detail?.mode==="edit
   lead_assign:"主控拆单分工",execute:"子代理执行",lead_supervise:"主控监工裁决",lead_integrate:"主控汇总整合",lead_rework:"主控定向返工",
   build:"实施",review:"审核",solve:"处理疑难",fallback:"进行备用审核"
 })[role]||"准备";
+function modelCaption(data,route) {
+  const name=caption(data,route).split("@")[0];
+  return name+" · "+effortLabel(data,route);
+}
 function message(d,m,i) {
   const t=theme(), user=m.role==="user";
   const copy=button("copy"+i,"","copy",c=>{c.write_to_clipboard(m.text);notify({title:"已复制",timeout:1300});},{tip:"复制消息",i:13,h:24});
@@ -28,7 +32,7 @@ function message(d,m,i) {
   const tag=({approved:"已确认",automatic:"自动实施",feedback:"已修订",cancelled:"已取消"})[m.decision];
   return v_flex().flex_none().w_full().gap(8)
     .child(h_flex().h(25).flex_none().items_center().gap(7).child(provider(m.route.split(":")[0],17))
-      .child(line(caption(d.data,m.route),13).font_semibold()).child(line(role,12,t.dim))
+      .child(line(modelCaption(d.data,m.route),13).font_semibold().tooltip(m.route)).child(line(role,12,t.dim))
       .when(!!tag,el=>el.child(line(tag,11,t.dim))).child(gap()).child(copy))
     .child(TextView.markdown("msg-"+d.detail.id+"-"+i,m.text).raw_html(false).selectable(true).w_full().text_size(14));
 }
@@ -36,7 +40,7 @@ function progress(d) {
   const t=theme(), j=d.job;
   return h_flex().items_center().gap(9).flex_none().h(45)
     .child(glyph("spinner",16,t.accent).spin(920)).child(line(d.stopping?"正在停止":j.queued?"排队中 · 等待同项目任务结束":"正在"+phaseName(d,j.stage),13,t.muted))
-    .when(Boolean(j.route)&&d.w>460,el=>el.child(line(caption(d.data,j.route),12,t.dim)))
+    .when(Boolean(j.route)&&d.w>460,el=>el.child(line(modelCaption(d.data,j.route),12,t.dim)))
     .child(line(elapsed(j.started||j.at),12,t.dim)).child(gap())
     .child(button("stop","停止","stop",c=>d.request("stop",c),{off:d.pending||d.stopping,border:true}));
 }
@@ -50,10 +54,25 @@ function gate(d) {
     .when(d.cancelling,el=>el.child(button("keep","继续讨论",null,()=>d.cancelling=false))
       .child(button("cancel-ok","确认取消",null,c=>d.request("cancel",c),{danger:true,border:true,off:d.pending})));
 }
+function modelPicker(d) {
+  const t=theme(),route=d.route,backend=route.split(":")[0];
+  const name=caption(d.data,route).split("@")[0];
+  const effort=family(d.data,route)?.choices.find(c=>c.route===route)?.effort??route.split("@")[1];
+  const level=effortLabel(d.data,route);
+  const tip=AGENTS[backend]+" · "+name+" · 思考强度 "+level+(effort?" ("+effort+")":"");
+  // Let the model name shrink first so the chosen effort stays visible.
+  const label=h_flex().min_w(0).items_center().gap(5)
+    .child(line(name,12.5,t.muted).flex_initial())
+    .child(line("·",12,t.dim).flex_none())
+    .child(line(level,12.5,t.muted).font_medium().flex_none());
+  return button("pick-model",label,provider(backend,14),c=>{
+    d.go("models",c);d.role="solo";d.filter=backend;
+  },{arrow:true,tip}).flex_initial().min_w(0);
+}
 function composer(d,action) {
   const t=theme(),feedback=action==="feedback",team=d.mode==="team",orch=d.mode==="orchestra",narrow=d.w<565, tiny=d.w<420;
-  const name=team?presetName(d.data,d.routes):orch?"深度编排":caption(d.data,d.route);
-  const multi=!!d.parallel, selected=d.route?.split(":")[0];
+  const name=team?presetName(d.data,d.routes):"";
+  const multi=!!d.parallel;
   const disabled=!d.input.value().trim()||d.pending||d.loading||d.busy()||(multi&&d.parallel.length<2)||!!d.dispatch&&(!d.dispatch.length||d.missing().length||d.data?.core===false)||(orch&&(!d.orchestra||d.missing().length));
   const handoff=d.detail?.mode!=="team"&&action==="follow"&&team;
   const solo=!!d.detail&&!team&&!orch&&action==="reply";
@@ -80,10 +99,8 @@ function composer(d,action) {
           .child(button("references",narrow?"":"引用对话","comment",c=>d.go("references",c),{tip:"将其他对话的结果带入深度编排",on:!!d.refs?.length})))
         .when(!feedback&&!multi&&!d.dispatch&&!orch,el=>el
           .when(!!d.detail||!team,x=>x.child(button("mode",tiny?"":team?"协作":MODES[d.mode],team?"layers":d.mode==="ask"?"comment":"pen",c=>d.go("modes",c),{arrow:!tiny,tip:"选择 Agent 与工作方式"})))
-          .child(button("pick-model",tiny?name.slice(0,7):narrow?name.slice(0,13):name.slice(0,24),team?"layers":provider(selected,14),c=>{
-            d.go("models",c);
-            if(!team){d.role="solo";d.filter=selected;}
-          },{arrow:true,tip:team?"配置协作模型":AGENTS[selected]+" · 选择模型和推理强度"}))
+          .child(team?button("pick-model",name.slice(0,tiny?7:narrow?13:24),"layers",c=>d.go("models",c),
+            {arrow:true,tip:"配置协作模型"}):modelPicker(d))
           .when(team,x=>x.child(button("references",narrow?"":"引用对话","comment",c=>d.go("references",c),{tip:"将其他对话的结果交给协作",on:!!d.refs?.length})))
           .when(solo,x=>x.child(button("handoff",narrow?"":"交给协作","layers",c=>d.handoff(c),{tip:"带着这段对话继续协作，可再引用其他结果"}))))
         .when(feedback,el=>el.child(line(tiny?"讨论方案":"输入修改意见或追问",12,t.dim)))

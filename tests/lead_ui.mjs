@@ -4,13 +4,14 @@ import {readFileSync} from "node:fs";
 import vm from "node:vm";
 
 const buttons = new Map();
-const renderedText = [];
+const renderedText = [], tooltips = new Map();
 function element() {
   let id;
   return new Proxy({}, {get(_, key, el) {
     if (key === "when") return (yes, fn) => yes ? fn(el) : el;
     if (key === "id") return name => {id = name; return el;};
     if (key === "child") return value => {if (typeof value==="string") renderedText.push(value); return el;};
+    if (key === "tooltip") return value => {tooltips.set(id,value); return el;};
     if (key === "on_click") return fn => {buttons.set(id, fn); return el;};
     return () => el;
   }});
@@ -23,10 +24,11 @@ const ctx = vm.createContext({
   TextView:{markdown:element}, activityPanel:element,
   writeTextFile:async (_, body)=>{request = JSON.parse(body);}
 });
-const modules = ["ui","orchestra","question","workspace","dispatch","pages","main"].map(name =>
+const modules = ["ui","orchestra","question","workspace","dispatch","pages","main","chat"].map(name =>
   readFileSync(new URL("../extension/mods/fg-studio/"+name+".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,""));
 modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
+modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {composer,message}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
 function studio(installed) {
@@ -218,6 +220,37 @@ solo.request("start",cx);
 await pending;
 assert.equal(request.route,"codex:removed-model");
 console.log("Verified default effort reset across team, dispatch, Orchestra and solo requests.");
+
+const composerDesk=studio(agents);
+composerDesk.pickAgent("codex",cx);
+composerDesk.data.models=[...effBand.data.models,
+  {backend:"agy",route:"agy:neon-high",title:"AGY · Neon",choices:[{route:"agy:neon-high",effort:"high"}]}];
+function checkPicker(name,effort){
+  renderedText.length=0;buttons.clear();tooltips.clear();
+  ctx.composer(composerDesk,composerDesk.detail?"reply":"start");
+  assert(renderedText.join("").includes(name+"·"+effort),renderedText.join(" "));
+  assert(buttons.has("fg-pick-model"));
+}
+composerDesk.chooseRoute("codex:gpt-6.3-astra@xhigh");
+checkPicker("GPT-6.3 Astra","极高");
+assert(tooltips.get("fg-pick-model").includes("极高 (xhigh)"));
+buttons.get("fg-pick-model")({},cx);
+assert.equal(composerDesk.role,"solo");
+click(composerDesk,"eff7");
+composerDesk.mode="edit";composerDesk.detail={mode:"edit"};composerDesk.w=360;
+checkPicker("GPT-6.3 Astra","Persist");
+for(const [route,name,effort] of [[baseModel,"GPT-6.2 Sol","默认"],[stale,"GPT-6.2 Sol","Max（未列出）"],
+    ["agy:neon-high","Neon","高"],["codex:custom@high","custom","高（未列出）"]]){
+  composerDesk.chooseRoute(route);
+  checkPicker(name,effort);
+}
+// The history header must use the route saved for that response, even after switching models.
+const oldReply={role:"ask",route:"codex:gpt-6.3-astra@xhigh",text:"done"};
+composerDesk.detail={id:"old",mode:"ask",messages:[oldReply]};
+renderedText.length=0;
+ctx.message(composerDesk,oldReply,0);
+assert(renderedText.includes("GPT-6.3 Astra · 极高"));
+console.log("Verified composer model, effort switching, narrow replies, stale and provider-specific routes.");
 
 // The update dialog checks only on demand. The action pins precisely the SHA on screen.
 const updaterSource=readFileSync(new URL("../extension/mods/fg-new-menu/update.js",import.meta.url),"utf8")
