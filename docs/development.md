@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [用户指南](guide.md)
 
+日常开发、验证和工作台更新以 `main` 为准。更新器按提交号识别新版本。同一版本号下也可以发布独立的功能提交。
+
 ## 源码结构
 
 | 路径 | 用途 |
@@ -10,6 +12,8 @@
 | `extension/mods/fg-studio/` | 对话、模式切换、主控卡片、追问和审批 |
 | `extension/mods/fg-sheet-side/`、`extension/mods/fg-rail/` | 项目树、用量与调用统计 |
 | `extension/data/fg-studio/engine/desktop.py` | 本机请求桥接、任务队列、历史与恢复 |
+| `extension/mods/fg-studio/schedules.js` | 时间识别、定时预览、写入确认和运行记录 |
+| `extension/data/fg-studio/engine/schedules.py`、`timer_agent.py` | 按项目保存计划、计算触发时间、登记和卸载 macOS 后台服务 |
 | `extension/data/fg-studio/engine/dispatch.py` | Herdr Core 父子任务、独立控制与结果汇总 |
 | `extension/data/fg-studio/engine/workflow.py` | 方案确认、实施、审核和重试 |
 | `extension/data/fg-studio/engine/providers.py` | 调用本机模型客户端并解析结构化结果 |
@@ -24,13 +28,15 @@
 ```sh
 python3 -B tests/run.py
 python3 -B tests/dispatch_e2e.py
+python3 -B tests/timer_e2e.py
 python3 -B tests/check_mods.py
 node tests/lead_ui.mjs
 ```
 
 - `run.py` 在临时目录运行工作流、桌面、用量和安装管理测试。深度编排覆盖中断、人工确认与拒绝、越界暂停、无效分工、延迟返工和并行问答恢复等路径。固定的示例型号仅用于测试协议断言。
 - `dispatch_e2e.py` 依赖 macOS 的 Herdr Core。脚本在临时 HOME 和独立 Core 会话里启动模拟客户端，验证深度编排子终端和终审返工，轮流验证四种主控的多轮分工、追问与汇总，并覆盖缺少 Codex、分工格式异常、并行、单项失败、停止、接管和重试。
-- `lead_ui.mjs` 使用 Node.js 和模拟界面验证主控切换、型号选择、讨论轮数、深度编排工位选择、单次授权和单客户端场景。
+- `timer_e2e.py` 需要已登录的 macOS 桌面会话。它在临时目录登记独立的 launchd 服务，等待一次真实触发，用模拟客户端验证执行结果，最后卸载测试服务。`run.py` 中的定时测试使用模拟注册，不会登记服务。
+- `lead_ui.mjs` 使用 Node.js 和模拟界面验证主控切换、型号与思考强度显示、讨论轮数、深度编排工位选择、单次授权、定时预览与写入确认。
 - `test_updater.py` 由 `run.py` 调用，在临时 Git 仓库中验证更新、合并冲突、远端变化、安装锁、并发修改和备份。界面测试覆盖提交号绑定、防止重复点击、草稿保护和重试。
 - `check_mods.py` 需要 PATH 中有 `herdr-app`，使用临时源码副本检查 19 个桌面组件。该检查会加载原生组件，部分组件会访问本机 Herdr Core。检查器退出时可能提示后台计时器或异步任务仍在等待。
 

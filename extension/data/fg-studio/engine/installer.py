@@ -25,8 +25,9 @@ def validate_source(tree):
         check(any(name==k or name.startswith(k+"/") for k in TARGETS),"扩展路径无效")
         result[name]=hashlib.sha256(path.read_bytes()).hexdigest()
     base=STORE+"/engine/"
+    check("mods/fg-studio/schedules.js" in result, "缺少定时任务组件")
     check("mods/fg-new-menu/update.js" in result, "缺少版本更新组件")
-    for filename in ("installer.py","updater.py","flow","workflow.py","desktop.py","dispatch.py","orchestra.py","providers.py","models.json",
+    for filename in ("installer.py","updater.py","schedules.py","timer_agent.py","flow","workflow.py","desktop.py","dispatch.py","orchestra.py","providers.py","models.json",
                      "aris_bridge.py","tui.py","questions.py","activity.py","catalog.py"):
         check(base+filename in result, "源码缺失 "+filename)
     check(result.get(base+"vendor/superaris-0.1.0-py3-none-any.whl")=="89df05ee5ac12d5d097318087f1d533d75ccab99704a62391b30d499f654c7b4",
@@ -87,6 +88,10 @@ def manage(root,home,action,resources,move=os.replace,*,revision="",expected=Non
         if action=="remove":
             check(owned,"当前未安装此扩展。")
             check_remove(root,home)
+        if owned:
+            lock=stack.enter_context(safe(root,STORE+"/schedules.lock").open("a"))
+            try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError: raise ValueError("定时任务正在调度，请稍后重试。")
         ensure_idle(root,stack)
         for name in TARGETS:
             dst=safe(root,name)
@@ -106,7 +111,9 @@ def manage(root,home,action,resources,move=os.replace,*,revision="",expected=Non
                 (stage/RECEIPT).write_text(json.dumps(dict(id=ID,targets=TARGETS,version="1.7.0",revision=revision),indent=2))
             old=[];new=[]
             try:
-                for name in [*TARGETS,RECEIPT]:
+                # An uninstall archives schedules so a later reinstall cannot replay them.
+                extra=[STORE+"/schedules.json"] if action=="remove" else []
+                for name in [*TARGETS,RECEIPT,*extra]:
                     dst=safe(root,name)
                     if dst.exists():
                         b=backup/name
@@ -121,6 +128,13 @@ def manage(root,home,action,resources,move=os.replace,*,revision="",expected=Non
                         dst.parent.mkdir(parents=True,exist_ok=True)
                         move(stage/name,dst)
                         new.append((dst,stage/name))
+                if action=="remove":
+                    sys.path.insert(0,str(resources/"extension"/STORE/"engine"))
+                    try:
+                        import timer_agent
+                        timer_agent.remove(root/STORE,home)
+                    finally:
+                        sys.path.pop(0)
             except BaseException:
                 for dst,src in reversed(new): os.replace(dst,src)
                 for dst,b in reversed(old): os.replace(b,dst)

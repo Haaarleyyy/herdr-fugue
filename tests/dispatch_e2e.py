@@ -91,6 +91,20 @@ def check(tmp):
             if time.time()>deadline:raise TimeoutError(s['job'])
             time.sleep(.12)
     def done():return waituntil(end=True)
+    # The real background entry point, with no registration in the user's LaunchAgents.
+    from unittest.mock import patch
+    import schedules
+    with patch("timer_agent.ensure"),patch("timer_agent.ready",return_value=True):
+        request(action="schedule",op="create",rule=dict(kind="interval",minutes=1),
+                task=dict(action="start",route="codex:default",mode="ask",
+                          delegates=["agy:default"],rounds=2,text="定时调度测试"))
+        schedules.tick(ws.data.parent,Workspace,now=int(time.time())+62)
+        timed=request(action="schedule",op="list")["items"][0]
+        run=timed["history"][0]["runs"][0]["id"]
+        assert done()["dispatch"]["current_round"]==2
+        assert ws.detail(run)["stage"]=="complete"
+        request(action="schedule",op="delete",id=timed["id"])
+        print("TIMED DISPATCH PASS",flush=True)
     for items in ([],['agy']*5,['foo']):
         try:start(*items)
         except ValueError:pass

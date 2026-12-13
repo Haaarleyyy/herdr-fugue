@@ -21,6 +21,7 @@ import workflow as wf
 import questions
 import dispatch
 import orchestra
+import schedules
 from activity import Activity, saved_activity
 from aris_bridge import FileLock, LockBusy, read, write
 from catalog import PRESETS, check_cli_health, discover_models, parse_route, symphony_families_for_role
@@ -43,6 +44,12 @@ def guarded(base, *names):
     return path
 
 
+def data_store():
+    engine = Path(__file__).resolve().parent
+    app = Path(os.environ.get("HERDR_APP_HOME", Path.home()/".config/herdr-app")).expanduser().resolve()
+    return engine.parent if engine.name=="engine" and engine.parent.parent.name=="data" else app/"data/fg-studio"
+
+
 class Workspace:
     def __init__(self, path):
         self.project = Path(path).resolve(strict=True)
@@ -50,10 +57,7 @@ class Workspace:
             raise ValueError("请选择具体项目文件夹")
         self.root = guarded(self.project, ".herdr-flow")
         digest = hashlib.sha256(os.fsencode(self.project)).hexdigest()[:32]
-        engine = Path(__file__).resolve().parent
-        app = Path(os.environ.get("HERDR_APP_HOME", Path.home()/".config/herdr-app")).expanduser().resolve()
-        store = engine.parent if engine.name=="engine" and engine.parent.parent.name=="data" else app/"data/fg-studio"
-        self.data = guarded(store, digest)
+        self.data = guarded(data_store(), digest)
         self.data.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.job = guarded(self.data, "job.json")
         self.lock = guarded(self.data, "worker.lock")
@@ -289,6 +293,7 @@ class Workspace:
             run = selected.get("run", "")
         job = next((j for j in jobs if j.get("run")==run), {}) if run else next(iter(active or jobs), {})
         result = dict(job=job, jobs=active, items=self.records(hidden), trash=trash, jobPath=str(self.job),
+                      scheduledKeys=[j["key"] for j in jobs if j.get("schedule")],
                       data=str(self.data), nonce=uuid4().hex, folder=str(self.project))
         notices = []
         if run in hidden:
@@ -423,7 +428,7 @@ class Workspace:
                     if levels is not None and effort not in levels:
                         raise ValueError(f"Codex 的 {slug} 当前未列出 {effort} 强度，请在模型配置中选择「默认」或其他可用档位。")
 
-    def launch(self, req):
+    def launch(self, req, *, schedule=None):
         if req["action"] not in {"start", "reply", "follow", "resume", "dispatch", *DECISIONS, *questions.RESPONSES}:
             raise ValueError("未知操作")
         if req["action"] in ("start", "reply", "follow", "feedback") and not req.get("text", "").strip():
@@ -463,6 +468,8 @@ class Workspace:
             key = uuid4().hex
             job = dict(busy=True, key=key, mode=mode, leased=True, queued=queued, origin=origin,
                        run=source, source=source, at=int(time.time()))
+            if schedule:
+                job["schedule"] = schedule
             if new:
                 self.prepare(req, job, rows)
             with self.lease(key).open("a") as lease:
@@ -476,7 +483,7 @@ class Workspace:
                     proc.stdin.write(json.dumps([req, job]).encode())
             return job
 
-    def prepare(self, req, job, rows):
+    def initial(self, req, rows):
         # Give every submitted turn a stable address before returning, even
         # if it will wait for another writer. A stopped turn can be resumed.
         mode = req["mode"]
@@ -526,13 +533,17 @@ class Workspace:
                 state.update(dispatch=dispatch.initial(req["delegates"], req.get("rounds", 1)), next="dispatch")
             if req.get("batch"):
                 state["batch"]=req["batch"]
+        return run, state
+
+    def prepare(self, req, job, rows):
+        run, state = self.initial(req, rows)
         file = self.state_file(run)
         file.parent.mkdir(parents=True, exist_ok=False)
         write(file, state)
         job["run"] = run
         req.update(id=run, token=version(state))
 
-    def parallel(self, req):
+    def parallel_requests(self, req):
         routes = req.get("parallel")
         if not isinstance(routes, list) or not 2<=len(routes)<=4 or len({parse_route(r)[0] for r in routes})!=len(routes):
             raise ValueError("请选择 2 至 4 个不同的 Agent")
@@ -542,10 +553,14 @@ class Workspace:
         requests = [dict(req, action="start", route=route, batch=batch) for route in routes]
         for single in requests:
             self.preflight(single)
+        return requests
+
+    def parallel(self, req, *, schedule=None):
+        requests = self.parallel_requests(req)
         jobs = []
         for single in requests:
             try:
-                jobs.append(self.launch(single))
+                jobs.append(self.launch(single, schedule=schedule))
             except Exception as exc:
                 if not jobs:
                     raise
@@ -561,6 +576,8 @@ class Workspace:
         finally:
             path.unlink(missing_ok=True)
         action = req["action"]
+        if action == "schedule":
+            return schedules.change(self, req)
         if action == "save":
             guarded(self.data, "models.json")
             prefs = read(guarded(self.data, "preferences.json"), {})
@@ -772,7 +789,10 @@ class Worker:
                 self.job["activity"] = self.tracker.public(finished=True)
             try:
                 if self.job.get("run"):
-                    self.job["waiting"] = read(ws.state_file(self.job["run"]), {}).get("next") == "input"
+                    stage = read(ws.state_file(self.job["run"]), {}).get("next")
+                    self.job["waiting"] = stage == "input"
+                    if self.job.get("schedule"):
+                        self.job["needsAttention"] = stage in ("input", "confirm", "paused")
             except (OSError, ValueError, AttributeError):
                 pass
             self.update(busy=False, queued=False, finished=int(time.time()))
@@ -796,6 +816,9 @@ def create_project(parent, name):
 
 def main():
     os.umask(0o077)
+    if sys.argv[1:] == ["tick"]:
+        schedules.tick(data_store(), Workspace)
+        return
     action, folder, *args = sys.argv[1:]
     if action == "create":
         print(json.dumps(create_project(folder,args[0]),ensure_ascii=False))
@@ -806,6 +829,8 @@ def main():
         return
     if action == "request":
         result = ws.request(args[0])
+    elif action == "schedules":
+        result = schedules.change(ws, {"op": "list"})
     elif action == "trash-preview":
         result = ws.preview(args[0])
     elif action in ("trash", "restore"):

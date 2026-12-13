@@ -52,7 +52,7 @@ function index(folder,items,job,selected,background=false) {
 // Only publish a boolean. Hot reloading the mod would discard in-memory drafts.
 export function unsent(d) {
   return !!(d.input.value() || d.files.length || d.answer?.value() || d.childInput?.value() ||
-    d.orchNudgeInput?.value() ||
+    d.orchNudgeInput?.value() || d.timerForm && d.page==="timers" ||
     Object.values(d.drafts).some(x=>x.text || x.files?.length) ||
     Object.values(d.childDrafts||{}).some(Boolean) || Object.values(d.answers||{}).some(x=>x.text));
 }

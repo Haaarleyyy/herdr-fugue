@@ -92,7 +92,7 @@ function composer(d,action) {
       .child(div().px(5).pt(2).w_full().child(Textarea.new(d.input).w_full()
         .h(action==="start"&&d.h>390?65:44).text_size(14.5).text_color(t.foreground)))
       .child(h_flex().items_center().gap(tiny?1:4).flex_none().h(33)
-        .child(button("attach","","plus",()=>d.extras=!d.extras,{i:18,tip:"添加文件或粘贴",on:d.extras,round:true}))
+        .child(button("attach","","plus",()=>d.extras=!d.extras,{i:18,tip:feedback?"添加文件或粘贴":"添加文件、粘贴或定时执行",on:d.extras,round:true}))
         .when(multi,el=>el.child(line("已选 "+d.parallel.length+" 个 Agent",12,t.muted)))
         .when(!!d.dispatch,el=>el.child(line("只读调度  ·  "+d.dispatch.length+" 个子任务",12,t.muted)))
         .when(orch&&!feedback,el=>el.child(line("深度编排  ·  "+(d.orchestra?.workers?.length||0)+" 个工位",12,t.muted))
@@ -108,7 +108,8 @@ function composer(d,action) {
         .when((team||orch)&&!feedback,el=>el.child(button("gate",narrow?"":d.gate?"先确认方案":"自动实施",d.gate?"circle-check":"spark",
           ()=>d.gate=!d.gate,{color:d.gate?t.muted:"#B97717",tip:d.gate?"先确认方案 · 点击切换自动实施":"自动实施 · 点击改为先确认方案"})))
         .child(button("send",feedback&&!tiny?"发送意见":"","send",c=>d.request(action,c),{tip:multi?"分别发送给所选 Agent":send,round:true,strong:true,i:18,h:32,off:disabled}))))
-    .when(d.extras,el=>el.child(h_flex().gap(6).items_center().flex_none()
+    .when(d.extras,el=>el.child(h_flex().gap(6).items_center().flex_wrap().flex_none()
+      .when(!feedback,x=>x.child(button("schedule","定时执行","calendar",c=>{d.extras=false;d.request(action,c,"schedule");},{border:true,off:d.pending||d.loading||d.busy()})))
       .child(button("files","引用本机文件","clip",c=>d.attach(c),{border:true,tip:"将本机文件路径随消息发送给模型"}))
       .child(button("paste","粘贴文本","paste",c=>{
         const s=c.read_from_clipboard();if(s)d.input.replace(s);else notify({title:"剪贴板里没有文本"});d.extras=false;

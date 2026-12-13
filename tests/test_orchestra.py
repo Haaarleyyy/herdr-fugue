@@ -396,6 +396,18 @@ class OrchestraTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 orchestra.check_scope(["any/file.py"], [bad])
 
+    def test_timed_council_keeps_gate(self):
+        with patch("timer_agent.ensure"),patch("timer_agent.ready",return_value=True):
+            timed = self._req(dict(action="schedule",op="create",rule=dict(kind="daily",time="08:00"),
+                                   task=dict(action="start",mode="orchestra",config=self._cfg(),
+                                             gate=True,text="定时方案会审")))["items"][0]
+            result = self._req(dict(action="schedule",op="run",id=timed["id"]))["items"][0]
+            snap = self._wait(result["history"][0]["runs"][0]["id"])
+            self.assertEqual(snap["detail"]["stage"],"confirm")
+            self.assertTrue(snap["job"]["needsAttention"])
+            self.assertEqual(len(snap["detail"]["orchestra"]["plan_rounds"][0]["critiques"]),2)
+            self.assertEqual(result["next"],timed["next"])
+
     def test_full_lifecycle_council_scope_supervise_and_rework(self):
         job = self._req({
             "action": "start",

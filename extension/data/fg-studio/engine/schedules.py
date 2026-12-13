@@ -1,0 +1,262 @@
+"""Local schedules. A launchd tick only submits fresh, validated desktop requests."""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timedelta
+from pathlib import Path
+import re
+import time
+from uuid import uuid4
+
+from aris_bridge import FileLock, read, write
+import timer_agent
+
+
+def next_time(rule, now, previous=None):
+    """Use local civil time for calendar jobs and elapsed minutes for intervals."""
+    if not isinstance(rule, dict):
+        raise ValueError("请选择执行频率")
+    kind = rule.get("kind")
+    if kind == "interval":
+        minutes = rule.get("minutes")
+        if type(minutes) is not int or not 1 <= minutes <= 43200:
+            raise ValueError("请输入 1 至 43200 之间的整数分钟数")
+        step = minutes * 60
+        anchor = previous if previous is not None else now
+        return anchor + ((now - anchor) // step + 1) * step
+    if kind not in ("once", "daily", "weekly", "weekdays"):
+        raise ValueError("请选择执行频率")
+    value = rule.get("time")
+    if not isinstance(value, str) or not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", value):
+        raise ValueError("请用 24 小时制填写时间，例如 08:30")
+    hour, minute = map(int, value.split(":"))
+    if kind == "once":
+        if previous is not None:
+            return None
+        try:
+            at = datetime.strptime(rule["date"], "%Y-%m-%d").replace(hour=hour, minute=minute)
+            stamp = int(at.timestamp())
+        except (KeyError, ValueError, TypeError, OverflowError, OSError):
+            raise ValueError("请填写有效日期，例如 2026-12-25") from None
+        if stamp <= now or datetime.fromtimestamp(stamp) != at:
+            raise ValueError("请指定未来的有效日期和时间")
+        return stamp
+    day = rule.get("day")
+    if kind == "weekly" and (type(day) is not int or not 0 <= day <= 6):
+        raise ValueError("请选择星期几")
+    today = datetime.fromtimestamp(now).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    for offset in range(9):
+        at = today + timedelta(days=offset)
+        if kind == "weekdays" and at.weekday() >= 5 or kind == "weekly" and at.weekday() != day:
+            continue
+        stamp = int(at.timestamp())
+        if stamp > now:
+            return stamp
+    raise ValueError("无法计算下次执行时间")
+
+
+def _file(store, name):
+    path = store / name
+    if path.resolve() != path:
+        raise ValueError("定时任务目录异常")
+    return path
+
+
+def _rows(path):
+    rows = read(path, [])
+    if not isinstance(rows, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("id"), str) and isinstance(r.get("project"), str)
+        and isinstance(r.get("history"), list) and isinstance(r.get("task"), dict)
+        and (r.get("next") is None or type(r["next"]) is int)
+        for r in rows
+    ):
+        raise ValueError("定时任务记录损坏，已保留原文件")
+    return rows
+
+
+def _identity(project):
+    info = project.stat()
+    return [info.st_ino, getattr(info, "st_birthtime", None)]
+
+
+def _validate(ws, task, allow_write, *, preview=True):
+    # Never replay an answer, a one-time permission, a resume or a control command.
+    fields = {"action", "mode", "route", "routes", "config", "gate", "text", "refs",
+              "parallel", "delegates", "rounds"}
+    if not isinstance(task, dict) or not set(task) <= fields or task.get("action") not in ("start", "parallel"):
+        raise ValueError("只能定时发起新任务")
+    mode = task.get("mode")
+    if mode not in ("ask", "edit", "team", "orchestra") or not isinstance(task.get("text"), str) or not task["text"].strip():
+        raise ValueError("请选择模式并填写任务内容")
+    if (task["action"] == "parallel") != ("parallel" in task) or ("parallel" in task and "delegates" in task):
+        raise ValueError("请检查并行问答配置")
+    if mode == "orchestra" and not task.get("config"):
+        raise ValueError("请确认深度编排的工位配置")
+    if mode in ("team", "orchestra") and type(task.get("gate")) is not bool:
+        raise ValueError("请选择是否先确认方案")
+    if mode == "edit" or mode in ("team", "orchestra") and not task["gate"]:
+        if allow_write is not True:
+            raise ValueError("请明确允许定时任务自动修改项目，或切换到只读问答或先确认方案")
+    # launch() performs the same preflight and builds the initial state under
+    # the project lock. A preview must do both without creating a conversation.
+    if not preview:
+        return
+    if task["action"] == "parallel":
+        requests = ws.parallel_requests(task)
+    else:
+        ws.preflight(task)
+        requests = [task]
+    jobs = ws.jobs()
+    for req in requests:
+        ws.initial(req, jobs)  # Validate references and model configuration without launching.
+
+
+def _status(ws, event, jobs, hidden):
+    links = []
+    for run in event["runs"]:
+        job = jobs.get(run, {})
+        if run in hidden:
+            links.append(dict(stage="hidden"))
+            continue
+        if job.get("busy"):
+            stage = "queued" if job.get("queued") else "running"
+        else:
+            try:
+                stage = read(ws.state_file(run), {})["next"]
+            except (KeyError, ValueError, TypeError, OSError):
+                stage = "missing"
+        links.append(dict(id=run, stage=stage, error=job.get("error", "")[:300]))
+    return dict(event, runs=links)
+
+
+def _blocked(ws, row):
+    if not row["history"]:
+        return False
+    jobs = {j["run"]: j for j in ws.jobs() if j.get("run")}
+    links = _status(ws, row["history"][0], jobs, ws.hidden())["runs"]
+    return any(link["stage"] in ("running", "queued", "input", "paused", "confirm") for link in links)
+
+
+def _submit(path, rows, row, ws, now, manual=False):
+    """Claim this occurrence durably before spawning. Never replay after a crash."""
+    due = row["next"]
+    once = row["rule"]["kind"] == "once"
+    if not manual or once or due is not None and due <= now:
+        row["next"] = next_time(row["rule"], now, due) if not once else None
+        row["state"] = "finished" if once else "active"
+    event = dict(at=now, runs=[], error="上次调度被中断，请检查对话记录", manual=manual)
+    row["history"] = [event, *row["history"][:19]]
+    row.pop("skipped", None)
+    write(path, rows)
+    try:
+        task = deepcopy(row["task"])
+        _validate(ws, task, row.get("allowWrite"), preview=False)
+        task["draft"] = row["id"]
+        result = (ws.parallel if task["action"] == "parallel" else ws.launch)(task, schedule=row["id"])
+        event.update(runs=[j["run"] for j in [result, *result.get("siblings", [])]],
+                     error=result.get("warning", ""))
+    except Exception as exc:
+        event["error"] = (str(exc) or "启动失败")[:300]
+        row.update(state="paused", next=None)
+    write(path, rows)
+
+
+def tick(store, workspace, now=None):
+    now = int(time.time()) if now is None else now
+    path = _file(store, "schedules.json")
+    if not path.exists():
+        return
+    with FileLock(_file(store, "schedules.lock")):
+        rows = _rows(path)
+        for row in rows:
+            if row.get("state") != "active" or row["next"] is None or row["next"] > now:
+                continue
+            try:
+                project = Path(row["project"])
+                if project.resolve() != project or not project.is_dir() or _identity(project) != row["identity"]:
+                    raise ValueError("项目已移动、不可访问或被替换，请检查原目录")
+                ws = workspace(project)
+                if ws.data.parent != store:
+                    raise ValueError("项目所属的赋格配置目录已变化")
+                if _blocked(ws, row):
+                    row.update(skipped=now, next=next_time(row["rule"], now, row["next"]))
+                    write(path, rows)
+                    continue
+                _submit(path, rows, row, ws, now)
+            except Exception as exc:
+                row.update(state="paused", next=None)
+                row["history"] = [dict(at=now, runs=[], error=str(exc)[:300]), *row["history"][:19]]
+                write(path, rows)
+
+
+def _activate(ws, rows, row, now):
+    task, rule = row["task"], row["rule"]
+    due = next_time(rule, now)
+    if rule["kind"] != "interval":
+        rule["time"] = rule["time"].zfill(5)
+    _validate(ws, task, row.get("allowWrite"))
+    if any(r["id"] != row["id"] and r["project"] == row["project"]
+           and r["task"] == task and r["rule"] == rule and r["state"] == "active" for r in rows):
+        raise ValueError("相同的定时任务已启用，请检查任务列表")
+    timer_agent.ensure(ws.data.parent)
+    row.update(state="active", next=due, name=" ".join((row.get("name") or task["text"]).split())[:60])
+    row.pop("skipped", None)
+
+
+def change(ws, req, now=None):
+    now = int(time.time()) if now is None else now
+    store = ws.data.parent
+    path = _file(store, "schedules.json")
+    op = req["op"]
+    with FileLock(_file(store, "schedules.lock")):
+        rows = _rows(path)
+        project = str(ws.project)
+        if op == "create":
+            row = dict(id=uuid4().hex, project=project, identity=_identity(ws.project),
+                       name=req.get("name"), rule=req.get("rule"), task=req.get("task"),
+                       allowWrite=req.get("allowWrite") is True, history=[])
+            _activate(ws, rows, row, now)
+            rows.insert(0, row)
+            write(path, rows)
+        elif op != "list":
+            row = next((r for r in rows if r["project"] == project and r["id"] == req.get("id")), None)
+            if not row:
+                raise ValueError("未找到该定时任务，请刷新")
+            if op in ("resume", "run", "edit"):
+                if _identity(ws.project) != row["identity"]:
+                    raise ValueError("项目目录已被替换，请重新创建任务")
+            if op == "delete":
+                rows.remove(row)
+            elif op == "pause" and row["state"] == "active":
+                row.update(state="paused", next=None)
+            elif op == "edit" or op == "resume" and row["state"] == "paused":
+                if op == "edit":
+                    row.update(rule=req.get("rule"), name=req.get("name",row["name"]),
+                               allowWrite=req.get("allowWrite") is True)
+                    if "text" in req:
+                        row["task"]["text"] = req["text"]
+                _activate(ws, rows, row, now)
+            elif op == "run":
+                if _blocked(ws, row):
+                    raise ValueError("上次运行尚未结束，请先处理对应对话")
+                _submit(path, rows, row, ws, now, manual=True)
+            else:
+                raise ValueError("任务状态已更新，请刷新")
+            write(path, rows)
+        warning = ""
+        if op in ("delete", "pause") and not any(r["state"] == "active" for r in rows):
+            try:
+                timer_agent.remove(store, Path.home())
+            except Exception as exc:
+                warning = "计划已停用，后台服务未卸载。" + str(exc)[:150]
+        mine = [r for r in rows if r["project"] == project]
+        if any(r["state"] == "active" for r in mine):
+            try:
+                if not timer_agent.ready(store):
+                    warning = "定时服务未运行，请检查 macOS 后台项目，然后暂停并恢复任务。"
+            except Exception as exc:
+                warning = "无法检测定时服务。" + str(exc)[:150]
+        jobs = {j["run"]: j for j in ws.jobs() if j.get("run")}
+        hidden = ws.hidden()
+        items = [dict(r, history=[_status(ws, e, jobs, hidden) for e in r["history"]]) for r in mine]
+        return dict(items=items, warning=warning)

@@ -1,0 +1,263 @@
+"""Use temporary homes, real desktop workers and fake provider clients."""
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from aris_bridge import read, write
+from desktop import Workspace
+import schedules
+import timer_agent
+from test_flow import FAKE, P
+
+
+class CalendarTest(unittest.TestCase):
+    def test_calendar(self):
+        stamp = lambda v: int(datetime.strptime(v, "%Y-%m-%d %H:%M").timestamp())
+        now = stamp("2026-12-11 08:00")  # Friday
+        for rule, target in [
+            (dict(kind="once", date="2027-01-01"), "2027-01-01 08:00"),
+            (dict(kind="daily"), "2026-12-12 08:00"),
+            (dict(kind="weekly", day=4), "2026-12-18 08:00"),
+            (dict(kind="weekdays"), "2026-12-14 08:00"),
+        ]:
+            self.assertEqual(schedules.next_time(dict(rule,time="08:00"),now), stamp(target))
+        self.assertEqual(schedules.next_time(dict(kind="interval",minutes=30),now+6000,now),now+7200)
+        for rule in [None, dict(kind="weekly", day=7,time="08:00"),dict(kind="daily",time="24:01"),
+                     dict(kind="once",date="2026-02-29",time="09:00"),
+                     dict(kind="once",date="2020-01-01",time="08:00"),
+                     *[dict(kind="interval",minutes=m) for m in (True,0,100000,2.5)]]:
+            with self.assertRaises(ValueError):
+                schedules.next_time(rule,now)
+
+
+class ScheduleTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.project = self.home/"项目 with spaces"
+        self.project.mkdir()
+        env = dict(HOME=str(self.home), HERDR_APP_HOME=str(self.home/"app"),
+                   PATH=f"{self.home}:{Path(sys.executable).parent}:/usr/bin:/bin")
+        for stub in (patch.dict(os.environ,env),patch("timer_agent.ensure"),patch("timer_agent.ready",return_value=True)):
+            stub.start()
+            self.addCleanup(stub.stop)
+        for cli in ("codex","agy","claude","gemini"):
+            exe = self.home/cli
+            exe.write_text(FAKE)
+            exe.chmod(0o755)
+        self.ws = Workspace(self.project)
+        self.store = self.ws.data.parent
+        self.file = self.store/"schedules.json"
+        self.task = dict(action="start",mode="ask",route="codex:default",text="每日检查")
+        self.rule = dict(kind="interval",minutes=1)
+        self.now = int(time.time())
+        self.workers = []
+        self.addCleanup(self.wait)
+        original = subprocess.Popen
+        def track(*a,**kw):
+            proc = original(*a,**kw)
+            self.workers.append(proc)
+            return proc
+        stub = patch("subprocess.Popen", side_effect=track)
+        stub.start()
+        self.addCleanup(stub.stop)
+
+    def wait(self):
+        for proc in self.workers:
+            self.assertEqual(proc.wait(timeout=12),0)
+        self.workers.clear()
+
+    def change(self, op, **kwargs):
+        return schedules.change(self.ws, dict(op=op,**kwargs),now=self.now)["items"]
+
+    def create(self, task=None, rule=None, **kwargs):
+        return self.change("create",task=task or self.task,rule=rule or self.rule,**kwargs)[0]
+
+    def tick(self, delay):
+        schedules.tick(self.store,Workspace,now=self.now+delay)
+
+    def test_real_tick_and_coalescing(self):
+        item = self.create()
+        self.tick(59)
+        self.assertFalse(self.workers)
+        (self.project/"scenario.json").write_text(json.dumps([["codex","default","ready"]]))
+        self.tick(190)
+        self.tick(190)
+        self.wait()
+        row = self.change("list")[0]
+        self.assertEqual(row["next"],self.now+240)
+        self.assertEqual(len(row["history"]),1)
+        run = row["history"][0]["runs"][0]
+        self.assertEqual(run["stage"],"complete")
+        self.assertEqual(self.ws.detail(run["id"])["messages"][0]["text"],"每日检查")
+        self.assertEqual(self.ws.jobs()[0]["schedule"],item["id"])
+        self.assertFalse((self.project/".herdr-flow").exists())
+        self.assertEqual(len((self.project/"calls").read_text().splitlines()),1)
+        self.assertNotIn("id", read(self.file)[0]["task"])
+
+    def test_concurrent_ticks_once_and_public_bridge(self):
+        date = datetime.fromtimestamp(self.now+180)
+        nonce = uuid4().hex
+        rule = dict(kind="once",date=date.strftime("%Y-%m-%d"),time=date.strftime("%H:%M"))
+        write(self.ws.data/(nonce+".json"),dict(action="schedule",op="create",rule=rule,task=self.task))
+        self.assertEqual(self.ws.request(nonce)["items"][0]["state"],"active")
+        rows = read(self.file)
+        rows[0]["next"] = self.now-60
+        write(self.file,rows)
+        (self.project/"scenario.json").write_text(json.dumps([["codex","default","ready"]]))
+        cmd = [sys.executable,"-B",str(Path(__file__).with_name("desktop.py")),"tick"]
+        procs = [subprocess.Popen(cmd,stdout=subprocess.PIPE) for _ in range(3)]
+        for p in procs:
+            self.assertEqual(p.communicate(timeout=8)[0],b"")
+        end = time.monotonic()+10
+        while any(j.get("busy") for j in self.ws.jobs()) and time.monotonic()<end:
+            time.sleep(.05)
+        row = self.change("list")[0]
+        self.assertIsNone(row["next"])
+        self.assertEqual(row["state"],"finished")
+        self.assertEqual(len(row["history"]),1)
+        self.assertEqual(row["history"][0]["runs"][0]["stage"],"complete")
+        self.assertEqual(len((self.project/"calls").read_text().splitlines()),1)
+
+    def test_control_isolation_and_validation(self):
+        item = self.create()
+        ident = item["id"]
+        with self.assertRaisesRegex(ValueError,"相同"):
+            self.create()
+        with self.assertRaisesRegex(ValueError,"允许"):
+            self.create(dict(self.task,mode="edit"))
+        for invalid in [dict(self.task,action="approve"),dict(self.task,id="fake"),
+                        dict(self.task,action="parallel",parallel=["agy:default","agy:default"]),
+                        dict(self.task,mode="team",gate=False),dict(self.task,route="unknown:default")]:
+            with self.assertRaises(ValueError):
+                self.create(invalid)
+        other = self.home/"另一个项目"
+        other.mkdir()
+        self.assertEqual(schedules.change(Workspace(other),dict(op="list"))["items"],[])
+        with self.assertRaises(ValueError):
+            schedules.change(Workspace(other),dict(op="delete",id=ident))
+        self.assertIsNone(self.change("pause",id=ident)[0]["next"])
+        self.tick(6000)
+        self.assertFalse(self.workers)
+        self.assertEqual(self.change("resume",id=ident)[0]["next"],self.now+60)
+        edited = self.change("edit",id=ident,rule=dict(kind="interval",minutes=13))[0]
+        self.assertEqual(edited["next"],self.now+780)
+        self.assertEqual(self.change("delete",id=ident),[])
+        self.assertFalse(list(self.project.iterdir()))
+
+    def test_gate_prevents_repeating_unresolved_plan(self):
+        routes=read(Path(__file__).with_name("models.json"))
+        self.create(dict(action="start",text="制定计划",mode="team",routes=routes,gate=True))
+        (self.project/"scenario.json").write_text(json.dumps([P]))
+        self.tick(60)
+        self.wait()
+        self.tick(120)
+        row = self.change("list")[0]
+        self.assertEqual(len(row["history"]),1)
+        self.assertEqual(row["history"][0]["runs"][0]["stage"],"confirm")
+        self.assertEqual(row["skipped"],self.now+120)
+        with self.assertRaisesRegex(ValueError,"尚未结束"):
+            self.change("run",id=row["id"])
+
+    def test_write_consent_and_edit(self):
+        item = self.create(dict(self.task,mode="edit"),allowWrite=True)
+        edit = dict(id=item["id"],rule=self.rule,text="修改测试文件",name="修改任务")
+        with self.assertRaisesRegex(ValueError,"允许"):
+            self.change("edit",**edit)
+        self.assertEqual(read(self.file)[0]["task"]["text"],self.task["text"])
+        self.change("edit",**edit,allowWrite=True)
+        (self.project/"scenario.json").write_text(json.dumps([["codex","default","done"]]))
+        self.tick(61)
+        self.wait()
+        row = self.change("list")[0]
+        self.assertEqual(row["name"],"修改任务")
+        link = row["history"][0]["runs"][0]
+        self.assertEqual(link["stage"],"complete")
+        self.assertEqual(self.ws.detail(link["id"])["messages"][0]["text"],"修改测试文件")
+        self.assertEqual(self.ws.snapshot("",False)["scheduledKeys"],[self.ws.jobs()[0]["key"]])
+        self.assertTrue((self.project/"product.txt").is_file())
+
+    def test_parallel_history_and_manual(self):
+        for name in ("codex","agy"):
+            cli=self.home/name
+            cli.write_text(FAKE.replace("Path('scenario.json')","Path(name+'.json')"))
+            (self.project/(name+".json")).write_text(json.dumps([[name,"default","ready"]]))
+        row=self.create(dict(self.task,action="parallel",parallel=["codex:default","agy:default"]))
+        self.change("run",id=row["id"])
+        self.wait()
+        row=self.change("list")[0]
+        links=row["history"][0]["runs"]
+        self.assertEqual([l["stage"] for l in links],["complete","complete"])
+        self.assertEqual(len({l["id"] for l in links}),2)
+        self.assertEqual(row["next"],self.now+60)
+        self.assertTrue(row["history"][0]["manual"])
+
+    def test_inaccessible_project_and_missing_tool_pause(self):
+        row = self.create()
+        self.project.rename(self.home/"moved")
+        self.project.mkdir()
+        self.tick(60)
+        row = self.change("list")[0]
+        self.assertEqual(row["state"],"paused")
+        self.assertIn("替换",row["history"][0]["error"])
+        with self.assertRaisesRegex(ValueError,"替换"):
+            self.change("resume",id=row["id"])
+        self.create()
+        (self.home/"codex").unlink()
+        self.tick(60)
+        row = self.change("list")[0]
+        self.assertEqual(row["state"],"paused")
+        self.assertIn("codex",row["history"][0]["error"])
+        self.assertFalse(self.workers)
+
+    def test_failed_registration_and_corrupt_store(self):
+        with patch("timer_agent.ensure",side_effect=ValueError("无法启动")):
+            with self.assertRaisesRegex(ValueError,"无法启动"):
+                self.create()
+        self.assertFalse(self.file.exists())
+        self.file.write_text("broken")
+        with self.assertRaises(ValueError):
+            self.create()
+        self.assertEqual(self.file.read_text(),"broken")
+
+
+class AgentTest(unittest.TestCase):
+    def test_service_lifecycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp).resolve()
+            store=home/"测试 目录"
+            (store/"engine").mkdir(parents=True)
+            flow=store/"engine/flow"
+            flow.touch(mode=0o700)
+            path,spec=timer_agent.definition(store,home)
+            loaded=[]
+            def ctl(op,*args):
+                if op=="bootstrap":
+                    loaded.append(args[-1])
+                if op=="bootout":
+                    loaded.remove(args[-1])
+                return subprocess.CompletedProcess([],int(op=="print" and not loaded),"","")
+            with patch.dict(os.environ,HOME=str(home)),patch("timer_agent._ctl",side_effect=ctl):
+                timer_agent.ensure(store)
+                timer_agent.ensure(store)
+                self.assertTrue(timer_agent.ready(store))
+                self.assertEqual(loaded,[str(path)])
+                self.assertEqual(plistlib.loads(path.read_bytes()),spec)
+                self.assertEqual(spec["ProgramArguments"],[str(flow),"desktop","tick"])
+                timer_agent.remove(store,home)
+                self.assertFalse(path.exists())
+                self.assertFalse(loaded)
+                path.write_bytes(plistlib.dumps(dict(Label="other")))
+                with self.assertRaises(ValueError):
+                    timer_agent.remove(store,home)
+                self.assertTrue(path.is_file())

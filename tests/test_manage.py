@@ -34,6 +34,20 @@ class Install(unittest.TestCase):
         p=self.root/"mods/fg-studio";p.mkdir(parents=True)
         with self.assertRaisesRegex(ValueError,"同名"):self.apply()
         self.assertTrue(p.is_dir());self.assertFalse(self.engine.exists())
+    def test_schedule_survives_upgrade_but_not_reinstall(self):
+        self.apply()
+        plans=self.engine.parent/"schedules.json"
+        plans.write_text('[{"state":"active"}]')
+        self.apply()
+        self.assertEqual(json.loads(plans.read_text())[0]["state"],"active")
+        with (self.engine.parent/"schedules.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError,"调度"):self.apply("remove")
+        self.apply("remove")
+        self.assertFalse(plans.exists())
+        self.assertEqual(len(list(self.engine.parent.glob("backups/*/data/fg-studio/schedules.json"))),1)
+        self.apply()
+        self.assertFalse(plans.exists())
     def test_symlink(self):
         (self.root/"mods").symlink_to(self.home)
         with self.assertRaisesRegex(ValueError,"符号链接"):self.apply()

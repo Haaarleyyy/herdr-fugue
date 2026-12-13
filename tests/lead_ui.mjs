@@ -24,11 +24,12 @@ const ctx = vm.createContext({
   TextView:{markdown:element}, activityPanel:element,
   writeTextFile:async (_, body)=>{request = JSON.parse(body);}
 });
-const modules = ["ui","orchestra","question","workspace","dispatch","pages","main","chat"].map(name =>
+const modules = ["ui","orchestra","question","workspace","dispatch","pages","main","chat","schedules"].map(name =>
   readFileSync(new URL("../extension/mods/fg-studio/"+name+".js", import.meta.url), "utf8")
     .replace(/^import .*$/gm,"").replace(/^export (default )?/gm,""));
 modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
 modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {composer,message}})());";
+modules[8] = "Object.assign(this, (()=>{" + modules[8] + "\nreturn {parseSchedule,initTimers,offerTimer,openTimers,refreshTimers,timers}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
 function studio(installed) {
@@ -251,6 +252,138 @@ renderedText.length=0;
 ctx.message(composerDesk,oldReply,0);
 assert(renderedText.includes("GPT-6.3 Astra · 极高"));
 console.log("Verified composer model, effort switching, narrow replies, stale and provider-specific routes.");
+
+function editable(){
+  let text="";
+  return {on(){},focus(){},set_value(v){text=v;},value(){return text;}};
+}
+ctx.TextareaState=ctx.InputState={new:editable};
+ctx.notify=()=>{};
+const parse=(s)=>JSON.parse(JSON.stringify(ctx.parseSchedule(s,new Date(2026,11,31,8,0))));
+assert.deepEqual(parse("每天早上八点，检查进度"),{kind:"daily",time:"08:00",text:"检查进度"});
+assert.deepEqual(parse("以后每周日晚上八点半 整理报告"),{kind:"weekly",time:"20:30",day:6,text:"整理报告"});
+assert.deepEqual(parse("每隔30分钟检查进程"),{kind:"interval",minutes:30,text:"检查进程"});
+assert.deepEqual(parse("请帮我设置一个定时任务，每半小时检查实验"),{kind:"interval",minutes:30,text:"检查实验"});
+assert.equal(parse("你现在能给我设置定时任务了吗"),null);
+assert.deepEqual(parse("明天下午三点做实验"),{kind:"once",date:"2027-01-01",time:"15:00",text:"做实验"});
+assert.equal(parse("工作日 18:45 发送报告").kind,"weekdays");
+assert.equal(parse("请解释每天早上八点的定时任务"),null);
+function timerClick(d,id){
+  buttons.clear();
+  ctx.timers(d);
+  assert(buttons.has("fg-"+id),id);
+  buttons.get("fg-"+id)({},cx);
+}
+const timer=studio(agents);
+ctx.initTimers(timer);
+timer.folder="/demo";
+timer.input=editable();
+timer.data.nonce="timed";
+timer.data.data="/test";
+timer.data.items=[];
+timer.dispatchRounds=3;
+timer.input.set_value("每天上午九点检查实验");
+timer.files=["/demo/a file.csv"];
+let scheduled=[],sent=0;
+timer.bridge=async(op,key,folder)=>{
+  if(op==="schedules")return {items:scheduled};
+  assert.equal(key,"timed");
+  sent++;
+  if(request.op==="create")scheduled=[{...request,id:"one",history:[],state:"active",next:1800000010}];
+  if(request.op==="delete")scheduled=[];
+  return {items:scheduled};
+};
+timer.request("start",cx);
+await pending;
+assert.equal(timer.page,"timers");
+assert.equal(sent,0);
+assert.equal(timer.timerFields.time.value(),"09:00");
+assert.equal(timer.timerFields.text.value(),"检查实验\n\n参考本机文件：\n/demo/a file.csv");
+timerClick(timer,"timer-save");
+await pending;
+assert(!timer.timerError,timer.timerError);
+assert.equal(request.action,"schedule");
+assert.equal(request.op,"create");
+assert.equal(request.task.action,"start");
+assert.equal(request.task.delegates[0],"agy:default");
+assert.equal(request.task.rounds,3);
+assert.equal(request.task.draft,undefined);
+assert.equal(request.rule.time,"09:00");
+assert.equal(timer.input.value(),"每天上午九点检查实验");
+timerClick(timer,"timer-edit-one");
+timerClick(timer,"freq-weekly");
+timerClick(timer,"day-3");
+timerClick(timer,"timer-save");
+await pending;
+assert.equal(request.op,"edit");
+assert.equal(request.rule.day,3);
+timerClick(timer,"timer-delete-one");
+assert.equal(sent,2);
+timerClick(timer,"timer-delete-one");
+await pending;
+assert.equal(request.op,"delete");
+timer.pickAgent("codex",cx);
+timer.mode="edit";
+timer.request("start",cx,"schedule");
+await pending;
+buttons.clear();
+ctx.timers(timer);
+assert(!buttons.has("fg-timer-save"));
+timerClick(timer,"timer-consent");
+timerClick(timer,"timer-save");
+await pending;
+assert.equal(request.allowWrite,true);
+assert.equal(request.task.mode,"edit");
+timer.detail={stage:"complete",mode:"ask",route:"claude:default",messages:[{role:"user",text:"原任务"}]};
+timer.mode="ask";
+timer.route="codex:gpt-6.3-astra@xhigh";
+timer.input.set_value("");
+timer.files=[];
+timer.drafts={};
+ctx.openTimers(timer,cx);
+await pending;
+timerClick(timer,"timer-new");
+await pending;
+assert.equal(timer.timerForm.task.route,timer.route);
+assert.equal(timer.timerFields.text.value(),"");
+assert(ctx.unsent(timer));
+buttons.clear();
+ctx.timers(timer);
+assert(!buttons.has("fg-timer-save"));
+timerClick(timer,"timer-cancel");
+await pending;
+assert(!ctx.unsent(timer));
+timerClick(timer,"timer-repeat");
+assert.equal(timer.timerFields.text.value(),"原任务");
+assert.equal(timer.timerForm.task.route,"claude:default");
+timerClick(timer,"timer-cancel");
+await pending;
+timer.go("chat",cx);
+timer.input.set_value("检查实验进展");
+timer.extras=true;
+buttons.clear();
+ctx.composer(timer,"reply");
+buttons.get("fg-schedule")({},cx);
+await pending;
+assert.equal(timer.page,"timers");
+assert.equal(timer.timerFields.text.value(),"检查实验进展");
+assert.equal(timer.timerForm.task.route,timer.route);
+assert.equal(timer.timerForm.task.id,undefined);
+assert.equal(sent,4);
+timerClick(timer,"timer-cancel");
+await pending;
+timer.go("chat",cx);
+timer.files=["/demo/a file.csv"];
+timer.input.set_value("以后每天早上八点帮我执行这个任务");
+timer.request("reply",cx);
+await pending;
+assert.equal(timer.timerFields.text.value(),"原任务\n\n参考本机文件：\n/demo/a file.csv");
+assert.equal(timer.timerForm.task.route,"claude:default");
+timerClick(timer,"timer-message");
+await pending;
+assert.equal(request.action,"reply");
+assert(request.text.startsWith("以后每天早上八点帮我执行这个任务"));
+console.log("Verified Chinese time previews, schedule actions, recurring dispatch, write consent and ordinary send.");
 
 // The update dialog checks only on demand. The action pins precisely the SHA on screen.
 const updaterSource=readFileSync(new URL("../extension/mods/fg-new-menu/update.js",import.meta.url),"utf8")

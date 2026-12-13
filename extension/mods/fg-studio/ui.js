@@ -19,7 +19,7 @@ export const leaf = path => path?.split("/").filter(Boolean).pop() || "打开项
 export const line = (text, size=13, color=theme().foreground) => div().min_w(0).truncate().text_size(size).text_color(color).child(String(text));
 export const logo = (size=18) => image("mods/fg-studio/brand.svg").size(size).flex_none();
 export function glyph(key,size=15,color=theme().muted) {
-  const custom=["send","copy","clip","sliders","book","spark","flask","pen","comment","stop","paste"];
+  const custom=["send","copy","clip","sliders","book","spark","flask","pen","comment","stop","paste","calendar"];
   return svg((custom.includes(key) ? "mods/fg-studio/" : "mods/workspace-chrome/")+key+".svg")
     .size(size).flex_none().text_color(color);
 }

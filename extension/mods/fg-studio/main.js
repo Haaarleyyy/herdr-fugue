@@ -6,6 +6,7 @@ import { modes, models, history, references, conversationMenu } from "./pages.js
 import { toggleActivity } from "./activity.js";
 import { answerText } from "./question.js";
 import { binChanged, background, publish, restore, draftKey, unsent } from "./workspace.js";
+import { initTimers, timers, offerTimer, openTimers, refreshTimers } from "./schedules.js";
 import { chat } from "./chat.js";
 import { cloneOrchestra } from "./orchestra.js";
 
@@ -48,6 +49,7 @@ export default class Studio extends View {
     this.scroll=ScrollHandle.new();
     this.traceScroll=ScrollHandle.new();
     this.traceOpen={};this.traceKey=null;this.tracePosition=null;
+    initTimers(this);
     if(checking())return;
     // The pane is created before Herdr has switched focus to the new tab.
     // Resolve its saved identity first and only fall back to a newly shown pane.
@@ -67,6 +69,7 @@ export default class Studio extends View {
     }
     this.load(last?last.selected||"":p.selected||(p.fresh?"":"active"),cx,true);
     cx.timer.every(4200,c=>background(this,c));
+    cx.timer.every(7500,c=>{if(this.tab===focused()?.tab)refreshTimers(this,c);});
     cx.timer.every(850,c=>this.poll(c));
     cx.spawn(async c=>{
       for(;;) {
@@ -79,6 +82,7 @@ export default class Studio extends View {
         }
         if(cmd==="trash"){this.search.set_value("");this.hfilter="trash";this.go("history",c);}
         if(cmd==="new") this.newChat(c);
+        if(cmd==="timers")openTimers(this,c);
         if(cmd==="dispatch"&&!this.detail&&!this.busy())this.pickAgent("dispatch",c);
         if(cmd.startsWith("lead-")&&this.page==="chat")this.selectLead(cmd.slice(5));
         if(cmd==="orchestra"&&!this.detail&&!this.busy())this.pickAgent("orchestra",c);
@@ -309,6 +313,12 @@ export default class Studio extends View {
         if(epoch!==this.epoch||this.pending||!raw)return;
         const latest=JSON.parse(raw);
         const rows=latest.jobs||[latest], running=rows.filter(j=>j.busy);
+        const missed=rows.filter(j=>j.schedule&&j.run&&!j.busy&&!this.data.scheduledKeys?.includes(j.key)
+          &&!this.data.trash?.some(entry=>entry.ids.includes(j.run)));
+        if(missed.length&&this.tab===focused()?.tab){
+          const attention=missed.some(j=>j.needsAttention||j.error);
+          notify({title:leaf(this.folder),body:attention?"定时任务需要处理，请查看运行记录":"定时任务已完成"});
+        }
         // Refresh the selected thread only. A sibling finishing, failing or
         // asking for input must never take over a draft or a different chat.
         const run=this.follow?old.run:this.detail?.id;
@@ -319,10 +329,10 @@ export default class Studio extends View {
           const end=rows.find(j=>j.key===before.key);
           if(end&&!end.busy){
             const title=this.data.items.find(i=>i.id===before.run)?.title||leaf(this.folder);
-            notify({title,body:end.waiting?"任务需要你回答":end.error?"任务已暂停":"对话有新进展"});
+            notify({title,body:end.waiting?"任务需要你回答":end.needsAttention?"定时任务等待确认":end.error?"任务已暂停":"对话有新进展"});
           }
         }
-        if(signature(running)!==signature(active)||job.busy!==old.busy||job.key!==old.key||
+        if(missed.length||signature(running)!==signature(active)||job.busy!==old.busy||job.key!==old.key||
            (job.busy&&(job.dispatch||job.mode==="orchestra")&&Date.now()-(this.checked||0)>1700)||job.started!==old.started||job.stage!==old.stage||
            (running.length&&Date.now()-(this.checked||0)>15000)) {
           this.checked=Date.now();
@@ -389,12 +399,12 @@ export default class Studio extends View {
       finally{this.pending=false;ctx.notify();}
     });
   }
-  request(action,c) {
+  request(action,c,intent="send") {
     if(this.pending||this.loading||!this.data||(!["save","stop"].includes(action)&&this.busy()))return;
     if(action==="start"&&this.parallel&&this.parallel.length<2)return;
     const text=this.input.value().trim();
     const sends=["start","follow","reply","feedback"].includes(action);
-    if(sends&&!text)return;
+    if(sends&&!text&&intent!=="schedule")return;
     const detail=this.detail;
     const req={action,key:this.job.key,mode:this.mode,route:this.route,routes:this.routes,gate:this.gate,global:!!this.global,
       text:sends?text+(this.files.length?"\n\n参考本机文件：\n"+this.files.join("\n"):""):"",
@@ -417,6 +427,7 @@ export default class Studio extends View {
       }
     }else if(detail){req.id=detail.id;req.token=detail.token;}
     if(["start","follow"].includes(action)&&(this.mode==="team"||this.mode==="orchestra"))req.refs=[...(this.refs||[])];
+    if(intent!=="plain"&&["start","follow","reply"].includes(action)&&offerTimer(this,c,req,action,intent==="schedule"))return;
     if(["answer","allow_once","decline","end_input"].includes(action)){
       if(!detail?.question)return;
       req.questionId=detail.question.id;
@@ -468,7 +479,7 @@ export default class Studio extends View {
   }
   render() {
     const t=theme(), back=this.page!=="chat",small=this.w<460;
-    const body={models,modes,history,chat,references}[this.page];
+    const body={models,modes,history,chat,references,timers}[this.page];
     const jobs=this.data?.jobs||[];
     const title=leaf(this.folder), thread=this.data?.items?.find(i=>i.id===this.detail?.id);
     return v_flex().size_full().min_w(0).min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
@@ -480,6 +491,7 @@ export default class Studio extends View {
         .when(back||small||!thread,e=>e.child(gap()))
         .when(!back&&jobs.length>0,el=>el.child(button("live",small?String(jobs.length):jobs.length+" 项任务",glyph("spinner",14,t.accent).spin(950),
           c=>{this.hfilter="running";this.search.set_value("");this.go("history",c);},{tip:"查看正在运行和排队的任务"})))
+        .when(!back&&!!this.data,el=>el.child(button("timers",this.w<440?"":this.w<565?"定时":"定时任务","calendar",c=>openTimers(this,c),{tip:"定时任务 · 管理本项目计划与运行记录"})))
         .when(!back,el=>el.child(button("history","","clock",c=>{this.hfilter="all";this.go("history",c);},{tip:"全部对话"})))
         .child(button("config","","sliders",c=>this.go("models",c),{tip:"模型配置",on:this.page==="models"}))
         .child(button("new","","square-pen",c=>this.newChat(c),{tip:"新对话"})))
