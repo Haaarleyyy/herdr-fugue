@@ -56,6 +56,8 @@ export const stamp = at => {
   const d=new Date(at*1000), pad=x=>("0"+x).slice(-2);
   return (new Date().toDateString()===d.toDateString()?"":(d.getMonth()+1)+"/"+d.getDate()+" ")+pad(d.getHours())+":"+pad(d.getMinutes());
 };
+export const EFFORT_LABELS = {"":"默认",none:"无",minimal:"极低",low:"低",medium:"中",high:"高",xhigh:"极高",max:"Max",ultra:"Ultra",persistent:"Persist"};
+export const effortOf = (data,route) => family(data,route)?.choices.find(c=>c.route===route)?.effort || (route?.includes("@") ? route.split("@").pop() : "");
 export const presetName = (data,routes) => data?.presets?.find(p=>Object.keys(p.routes).every(k=>p.routes[k]===routes[k]))?.name.split(" ").slice(1).join(" ")||"自定义";
 export const family = (data,route) => data?.models?.find(m=>m.choices.some(c=>c.route===route));
 export const caption = (data,route) => family(data,route)?.title.split(" · ").pop() || route?.split(":").pop() || "请选择模型";

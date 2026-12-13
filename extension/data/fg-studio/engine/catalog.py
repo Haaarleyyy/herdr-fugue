@@ -1,7 +1,7 @@
 """Model families, Symphony 2D combinations, and catalog discovery across AGY, Codex, Gemini, and Claude."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -10,7 +10,8 @@ import shutil
 import subprocess
 import time
 
-ROUTE_RE = re.compile(r"^(gemini|codex|agy|claude):([^\x00-\x1f:@]+)(?:@(none|low|medium|high|xhigh|max|ultra))?$")
+VALID_EFFORTS: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+ROUTE_RE = re.compile(r"^(gemini|codex|agy|claude):([^\x00-\x1f:@]+)(?:@(none|minimal|low|medium|high|xhigh|max|ultra|persistent))?$")
 
 PROVIDER_META = {
     "agy": {"badge": "AGY", "name": "Antigravity"},
@@ -30,6 +31,7 @@ class ModelEntry:
     note: str = ""
     recommended_for: tuple[str, ...] = ()
     supports_effort: bool = False
+    supported_efforts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -146,7 +148,7 @@ SYMPHONY_FAMILIES: tuple[SymphonyFamily, ...] = (
         title="Codex · GPT-6.2 Sol",
         kind="gpt",
         note="Codex 旗舰编码主力，落地写代码、改文件与跑测试极稳",
-        efforts=("", "low", "medium", "high", "xhigh", "max"),
+        efforts=("", "low", "medium", "high", "xhigh", "max", "ultra"),
         default_effort="",
         slug_by_effort=None,
         base_slug="gpt-6.2-sol",
@@ -158,7 +160,7 @@ SYMPHONY_FAMILIES: tuple[SymphonyFamily, ...] = (
         title="Codex · GPT-6.2 Astra",
         kind="gpt",
         note="Codex 最高能力旗舰，Claude 零额度时无缝接管独立审核",
-        efforts=("", "low", "medium", "high", "xhigh", "max"),
+        efforts=("", "low", "medium", "high", "xhigh", "max", "ultra"),
         default_effort="",
         slug_by_effort=None,
         base_slug="gpt-6.2-astra",
@@ -202,7 +204,7 @@ SYMPHONY_FAMILIES: tuple[SymphonyFamily, ...] = (
         title="Codex · GPT-6.1 Sol",
         kind="gpt",
         note="高性价比日常编码主力",
-        efforts=("", "low", "medium", "high", "xhigh"),
+        efforts=("", "low", "medium", "high", "xhigh", "max", "ultra"),
         default_effort="",
         slug_by_effort=None,
         base_slug="gpt-6.1-sol",
@@ -214,7 +216,7 @@ SYMPHONY_FAMILIES: tuple[SymphonyFamily, ...] = (
         title="Codex · GPT-6 Astra",
         kind="gpt",
         note="上一代 Astra 深度审查模型",
-        efforts=("", "low", "medium", "high", "xhigh"),
+        efforts=("", "low", "medium", "high", "xhigh", "max", "ultra"),
         default_effort="",
         slug_by_effort=None,
         base_slug="gpt-6-astra",
@@ -408,6 +410,20 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
+def _extract_efforts(row: dict) -> tuple[str, ...]:
+    raw = row.get("supported_reasoning_levels") or row.get("reasoning_levels")
+    if not isinstance(raw, list):
+        return ()
+    found: list[str] = []
+    for item in raw:
+        val = item.get("effort") if isinstance(item, dict) else item
+        if isinstance(val, str):
+            norm = val.strip().lower()
+            if norm in VALID_EFFORTS and norm not in found:
+                found.append(norm)
+    return tuple(found)
+
+
 def discover_models(cache_dir: Path | None = None, *, refresh_agy: bool = False) -> list[ModelEntry]:
     """Merge built-in catalog with local Codex model caches and optional live `agy models`."""
     by_route: dict[str, ModelEntry] = {m.route: m for m in BUILTIN_MODELS}
@@ -427,12 +443,15 @@ def discover_models(cache_dir: Path | None = None, *, refresh_agy: bool = False)
             if not isinstance(slug, str) or not slug or slug == "codex-auto-review":
                 continue
             route = f"codex:{slug}"
+            efforts = _extract_efforts(row)
             if route in by_route:
+                if efforts and not by_route[route].supported_efforts:
+                    by_route[route] = replace(by_route[route], supports_effort=True, supported_efforts=efforts)
                 continue
             display = row.get("display_name") or slug
             desc = (row.get("description") or "本机 Codex 已发现模型").strip()
             family = "gpt" if slug.startswith("gpt") else "other"
-            supports_effort = bool(row.get("supported_reasoning_levels")) or slug.startswith("gpt-6")
+            supports_effort = bool(efforts) or slug.startswith(("gpt-6", "gpt-5"))
             by_route[route] = ModelEntry(
                 route=route,
                 backend="codex",
@@ -442,6 +461,7 @@ def discover_models(cache_dir: Path | None = None, *, refresh_agy: bool = False)
                 note=desc[:72],
                 recommended_for=(),
                 supports_effort=supports_effort,
+                supported_efforts=efforts,
             )
 
     agy_cache_file = (cache_dir / "agy_models_cache.json") if cache_dir else None
@@ -507,7 +527,16 @@ def discover_models(cache_dir: Path | None = None, *, refresh_agy: bool = False)
 
 def symphony_families_for_role(role: str, current_route: str, discovered: list[ModelEntry]) -> list[SymphonyFamily]:
     """Return ordered 2D Symphony families for `role`, appending any extra discovered models."""
-    families = list(SYMPHONY_FAMILIES)
+    by_route = {entry.route: entry for entry in discovered}
+    families: list[SymphonyFamily] = []
+    for fam in SYMPHONY_FAMILIES:
+        if fam.slug_by_effort is None:
+            entry = by_route.get(f"{fam.backend}:{fam.base_slug}")
+            if entry and entry.supported_efforts:
+                effs = ("", *entry.supported_efforts)
+                default_eff = fam.default_effort if fam.default_effort in effs else ""
+                fam = replace(fam, efforts=effs, default_effort=default_eff)
+        families.append(fam)
     covered_routes: set[str] = set()
     for fam in families:
         for eff in fam.efforts:
@@ -516,7 +545,12 @@ def symphony_families_for_role(role: str, current_route: str, discovered: list[M
     for entry in discovered:
         if entry.route in covered_routes:
             continue
-        effs = ("", "low", "medium", "high", "xhigh") if entry.supports_effort else ("",)
+        if entry.supported_efforts:
+            effs = ("", *entry.supported_efforts)
+        elif entry.supports_effort:
+            effs = ("", "low", "medium", "high", "xhigh", "max", "ultra")
+        else:
+            effs = ("",)
         badge = PROVIDER_META.get(entry.backend, {}).get("badge", entry.backend.upper())
         families.append(
             SymphonyFamily(
@@ -538,7 +572,9 @@ def symphony_families_for_role(role: str, current_route: str, discovered: list[M
         try:
             b, s, e = parse_route(current_route)
             badge = PROVIDER_META.get(b, {}).get("badge", b.upper())
-            effs = ("", "low", "medium", "high", "xhigh", "max") if e else ("",)
+            effs = ("", "low", "medium", "high", "xhigh", "max", "ultra", "persistent") if e else ("",)
+            if e and e not in effs:
+                effs = (*effs, e)
             families.insert(
                 0,
                 SymphonyFamily(
