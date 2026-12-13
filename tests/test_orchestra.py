@@ -266,6 +266,77 @@ class OrchestraTest(unittest.TestCase):
             "plan_gate": True,
         }
 
+    def test_codex_reasoning_efforts_discovery_and_validation(self):
+        import catalog
+
+        # Verify parse_route accepts max, ultra, persistent and passes them to Orchestra config validation
+        for eff in ("low", "medium", "high", "xhigh", "max", "ultra", "persistent"):
+            b, s, e = catalog.parse_route(f"codex:gpt-6.3-astra@{eff}")
+            self.assertEqual((b, s, e), ("codex", "gpt-6.3-astra", eff))
+
+        codex_home = self.root / "codex_home"
+        codex_home.mkdir()
+        (codex_home / "models_cache.json").write_text(
+            json.dumps({
+                "models": [
+                    {
+                        "slug": "gpt-6.3-astra",
+                        "display_name": "GPT-6.3 Astra",
+                        "supported_reasoning_levels": [
+                            {"effort": "low"},
+                            {"effort": "medium"},
+                            {"effort": "high"},
+                            {"effort": "xhigh"},
+                            {"effort": "max"},
+                            {"effort": "ultra"},
+                            {"effort": "persistent"},
+                        ],
+                    },
+                    {
+                        "slug": "gpt-6.2-sol",
+                        "display_name": "GPT-6.2 Sol",
+                        "supported_reasoning_levels": [
+                            {"effort": "low"},
+                            {"effort": "medium"},
+                            {"effort": "high"},
+                            {"effort": "xhigh"},
+                            {"effort": "max"},
+                            {"effort": "ultra"},
+                        ],
+                    },
+                ]
+            }),
+            encoding="utf-8",
+        )
+        old_codex_home = os.environ.get("CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(codex_home)
+        try:
+            discovered = catalog.discover_models()
+            fams = {f.base_slug: f for f in catalog.symphony_families_for_role("build", "codex:gpt-6.3-astra@persistent", discovered)}
+            self.assertEqual(
+                fams["gpt-6.3-astra"].efforts,
+                ("", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
+            )
+            self.assertEqual(
+                fams["gpt-6.2-sol"].efforts,
+                ("", "low", "medium", "high", "xhigh", "max", "ultra"),
+            )
+            self.assertEqual(fams["gpt-6.3-astra"].route_for("persistent"), "codex:gpt-6.3-astra@persistent")
+            self.assertEqual(fams["gpt-6.3-astra"].match_route("codex:gpt-6.3-astra@persistent"), "persistent")
+            cfg = self._cfg()
+            cfg["lead"] = "codex:gpt-6.3-astra@persistent"
+            cfg["workers"][0]["route"] = "codex:gpt-6.2-sol@ultra"
+            cfg["plan_critics"] = ["codex:gpt-6.2-astra@max"]
+            cleaned = orchestra.validate_config(cfg)
+            self.assertEqual(cleaned["lead"], "codex:gpt-6.3-astra@persistent")
+            self.assertEqual(cleaned["workers"][0]["route"], "codex:gpt-6.2-sol@ultra")
+            self.assertEqual(cleaned["plan_critics"], ["codex:gpt-6.2-astra@max"])
+        finally:
+            if old_codex_home is None:
+                os.environ.pop("CODEX_HOME", None)
+            else:
+                os.environ["CODEX_HOME"] = old_codex_home
+
     def test_config_validation_and_persistence(self):
         cfg = self._cfg()
         saved = self._req({"action": "save_orchestra", "config": cfg, "global": True})

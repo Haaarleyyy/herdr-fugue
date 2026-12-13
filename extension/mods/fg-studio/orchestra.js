@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input, Textarea, TextView } from "gpui-base";
 import { theme, notify } from "herdr";
 import { taskActivity, activityPanel } from "./activity.js";
 import { questionPanel } from "./question.js";
-import { AGENTS, PHASE, button, caption, elapsed, gap, glyph, line, provider, scroll, stamp } from "./ui.js";
+import { AGENTS, EFFORT_LABELS, PHASE, button, caption, effortOf, elapsed, gap, glyph, line, provider, scroll, stamp } from "./ui.js";
 
 const WORKER_STATES = {
   pending: "待派发",
@@ -52,7 +52,9 @@ export function cloneOrchestra(cfg) {
 
 function modelPill(d, id, prefix, route, roleKey, opts = {}) {
   const t = theme(), b = (route || "codex:default").split(":")[0];
-  const label = (prefix ? prefix + " · " : "") + shortModel(d.data, route, opts.max || 16);
+  const eff = effortOf(d.data, route);
+  const effTag = eff && route?.includes("@") ? " · " + (EFFORT_LABELS[eff] || eff) : "";
+  const label = (prefix ? prefix + " · " : "") + shortModel(d.data, route, opts.max || 16) + effTag;
   return button(
     id,
     label,
