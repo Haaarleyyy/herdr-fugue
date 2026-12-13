@@ -126,6 +126,9 @@ def check(tmp):
     assert [i['status'] for i in m]==['done','stopped','failed','done']
     assert m[0]['messages'][-1]['text']=='answer!'
     assert m[0]['activity']['rows'][0]['phase']=='unknown'
+    assert m[0]['messages'][0]['activity']['rows'][0]['kind']=='search'
+    assert m[0]['messages'][-1]['activity']==m[0]['activity']
+    assert 'activity' in d['messages'][-1] and 'outline_activity' in d['dispatch']
     assert m[0]['messages'][0]['terminal']!=t and m[0]['messages'][0]['parent']==t
     assert 'answer!' in (proj/'summary-input').read_text() and d['stage']=='complete'
     (proj/'gemini.fail').unlink()

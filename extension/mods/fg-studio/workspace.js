@@ -98,7 +98,6 @@ export function restore(d, detail, target) {
   }
   if(changed) {
     stash(d);
-    d.traceKey=null;d.tracePosition=null;
     d.folder=dest;d.detail=detail;d.blank=blank;
     const key=draftKey(dest,detail?.id||blank);
     const draft=d.drafts[key];

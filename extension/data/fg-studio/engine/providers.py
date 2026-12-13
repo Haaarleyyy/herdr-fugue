@@ -84,6 +84,9 @@ def decode_envelope(raw: str) -> dict:
         pass
     last_obj: dict | None = None
     terminal_obj: dict | None = None
+    # Gemini streams response chunks separately from its final status.
+    # Only the last turn after tool calls contains the structured answer.
+    response = []
     for line in text.splitlines():
         line = line.strip()
         if not (line.startswith("{") and line.endswith("}")):
@@ -93,12 +96,18 @@ def decode_envelope(raw: str) -> dict:
         except ValueError:
             continue
         if isinstance(obj, dict):
+            if obj.get("type") == "tool_use":
+                response.clear()
+            if obj.get("type") == "message" and obj.get("role") == "assistant" and isinstance(obj.get("content"), str):
+                response.append(obj["content"])
             event_result = obj.get("event") == "result"
             obj = _unpack_result(obj)
             last_obj = obj
             if event_result or obj.get("type") == "result" or "structured_output" in obj or obj.get("status") in ("SUCCESS", "ERROR"):
                 terminal_obj = obj
     if terminal_obj is not None:
+        if response and terminal_obj.get("type") == "result" and "response" not in terminal_obj:
+            terminal_obj["response"] = "".join(response)
         return terminal_obj
     if last_obj is not None:
         return last_obj
@@ -437,8 +446,9 @@ def invoke(
             *model_args,
             "--permission-mode",
             "acceptEdits" if writable else "plan",
+            "--verbose",
             "--output-format",
-            "json",
+            "stream-json",
             "--json-schema",
             json.dumps(schema),
             "-p",
@@ -451,7 +461,7 @@ def invoke(
             "--approval-mode",
             "auto_edit" if writable else "plan",
             "--output-format",
-            "json",
+            "stream-json",
             "-p",
             prompt,
         ]
@@ -485,7 +495,8 @@ def invoke(
         if not code and not envelope:
             raise ProviderError(f"AGY 未返回有效结果，已保留断点。日志见 {out_path}")
     status = envelope.get("status")
-    is_err = bool(code or envelope.get("error") or envelope.get("is_error") or (backend == "agy" and status != "SUCCESS"))
+    is_err = bool(code or envelope.get("error") or envelope.get("is_error") or (backend == "agy" and status != "SUCCESS")
+                  or (backend == "gemini" and status == "error"))
     if is_err:
         error = (
             envelope.get("error")

@@ -475,13 +475,6 @@ def _log_supervision(state: dict, event: str, decision: str, text: str, worker_i
     )
 
 
-def _compact_activity(tracker: Activity, finished: bool = False) -> dict:
-    tracker.poll(finished=finished)
-    pub = tracker.public(finished=finished)
-    pub["rows"] = pub["rows"][-4:]
-    return pub
-
-
 def _worker_by_id(state: dict, wid: str) -> dict:
     for w in state["board"]["workers"]:
         if w["id"] == wid:
@@ -954,7 +947,8 @@ def drive(worker) -> None:
                 target_debates = max(1, min(MAX_PLAN_DEBATE_ROUNDS, int(cfg.get("plan_debate_rounds", 1))))
                 debates = current_round.setdefault("debates", [])
                 # Resume from the last fully checked proposal, replacing any unfinished round.
-                while debates and not any(c["status"] == "done" for c in debates[-1]["critiques"]):
+                while debates and (any(c["status"] in ("pending", "running") for c in debates[-1]["critiques"])
+                                   or not any(c["status"] == "done" for c in debates[-1]["critiques"])):
                     debates.pop()
                 proposal_text = (debates[-1]["proposal"] if debates else current_round["draft"])["summary"]
 
@@ -988,7 +982,8 @@ def drive(worker) -> None:
                     ]
                     debate_entry = {
                         "round": d_idx,
-                        "proposal": {"route": cfg["plan_lead"], "summary": proposal_text, "note": reb_note},
+                        "proposal": {"route": cfg["plan_lead"], "summary": proposal_text, "note": reb_note,
+                                     "activity": saved_activity(reb_attempt) if d_idx > 1 else current_round["draft"].get("activity")},
                         "critiques": slot_critics,
                     }
                     debates.append(debate_entry)
@@ -1002,9 +997,15 @@ def drive(worker) -> None:
                         activity=None,
                     )
 
+                    # The coordinator owns state writes. Poll each reviewer independently
+                    # so a slow first response cannot hide another reviewer's activity.
+                    attempts = [folder / f"{int(time.time() * 1000) % 10000000:07d}-r{d_idx}c{i}-{uuid4().hex[:6]}"
+                                for i in range(len(slot_critics))]
+                    trackers = [Activity(path) for path in attempts]
+
                     def run_critic(idx: int, c_route: str, prop: str, rnum: int) -> tuple[int, dict | None, str, Path]:
                         ensure_not_stopped()
-                        attempt = folder / f"{int(time.time() * 1000) % 10000000:07d}-r{rnum}c{idx}-{uuid4().hex[:6]}"
+                        attempt = attempts[idx]
                         attempt.mkdir(parents=True, exist_ok=True)
                         prompt = (
                             f"当前阶段：方案红队审查（审查员 #{idx + 1} · 第 {rnum}/{target_debates} 轮讨论，严格只读，禁止修改文件，禁止执行终端/Bash 命令）。工作目录：{project}\n"
@@ -1034,22 +1035,28 @@ def drive(worker) -> None:
                             return idx, None, (str(exc) or "红队审查失败")[:400], attempt
 
                     with ThreadPoolExecutor(max_workers=MAX_CRITICS) as pool:
-                        futures = [pool.submit(run_critic, i, c["route"], proposal_text, d_idx) for i, c in enumerate(slot_critics)]
-                        for fut in futures:
-                            idx, res, err, attempt = fut.result()
-                            if res is not None:
-                                note = _save_note(folder, attempt, f"红队审查 #{idx + 1}（第 {d_idx} 轮）", res["status"], res["summary"])
-                                slot_critics[idx].update(
-                                    status="done",
-                                    verdict=res["status"],
-                                    summary=res["summary"],
-                                    note=note,
-                                    error="",
-                                    activity=saved_activity(attempt),
-                                )
-                            else:
-                                slot_critics[idx].update(status="failed", error=err, activity=saved_activity(attempt))
-                    save()
+                        futures = {pool.submit(run_critic, i, c["route"], proposal_text, d_idx): i
+                                   for i, c in enumerate(slot_critics)}
+                        while futures:
+                            completed, _ = wait(futures, timeout=.4, return_when=FIRST_COMPLETED)
+                            for fut in completed:
+                                futures.pop(fut)
+                                idx, res, err, attempt = fut.result()
+                                critic = slot_critics[idx]
+                                critic["activity"] = trackers[idx].snapshot(finished=True)
+                                if res is not None:
+                                    note = _save_note(folder, attempt, f"红队审查 #{idx + 1}（第 {d_idx} 轮）", res["status"], res["summary"])
+                                    critic.update(status="done", verdict=res["status"], summary=res["summary"], note=note)
+                                else:
+                                    critic.update(status="failed", error=err)
+                            changed = bool(completed)
+                            for idx in futures.values():
+                                recent = trackers[idx].snapshot()
+                                if slot_critics[idx].get("activity") != recent:
+                                    slot_critics[idx].update(status="running", activity=recent)
+                                    changed = True
+                            if changed:
+                                save()
                     if not any(c["status"] == "done" for c in slot_critics):
                         raise ProviderError("方案红队审查全部失败：" + "; ".join(c["error"] for c in slot_critics if c["error"]))
                     # Early stop if all completed critics reached explicit consensus after at least 1 round
@@ -1179,6 +1186,7 @@ def drive(worker) -> None:
                         diff_summary="",
                     )
                 state["board"]["outline"] = outline
+                state["board"]["outline_activity"] = saved_activity(attempt)
                 _log_supervision(state, "assign", "ready", outline)
                 state["next"] = "execute"
                 state["board"]["phase"] = "executing"
@@ -1360,6 +1368,7 @@ def drive(worker) -> None:
                     "revise",
                     f"终审打回，主控派修：{', '.join(sorted(affected))}\n{res['summary']}",
                 )
+                state["board"]["supervision_log"][-1]["activity"] = saved_activity(attempt)
                 state["next"] = "execute"
                 state["board"]["phase"] = "executing"
                 save()
@@ -1522,7 +1531,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                 for fut in done_set:
                     w = futures.pop(fut)
                     tracker, _, _ = trackers.pop(w["id"])
-                    w["activity"] = _compact_activity(tracker, finished=True)
+                    w["activity"] = tracker.snapshot(finished=True)
                     w["ended"] = int(time.time())
                     try:
                         res = fut.result()
@@ -1536,7 +1545,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                 # Watchdog poll on active workers (0 LLM tokens!)
                 for wid, (tracker, turn_dir, _) in list(trackers.items()):
                     w = _worker_by_id(state, wid)
-                    recent = _compact_activity(tracker, finished=False)
+                    recent = tracker.snapshot()
                     if w.get("activity") != recent:
                         w["activity"] = recent
                         changed = True
@@ -1612,7 +1621,8 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                     q = questions.pending(res, "execute", w["route"])
                     q.update(worker_id=w["id"], resume_stage="execute")
                     w.pop("pending_result")
-                    w["messages"].append({"role": "worker", "route": w["route"], "text": res["summary"]})
+                    w["messages"].append({"role": "worker", "route": w["route"], "text": res["summary"],
+                                          "activity": w.get("activity")})
                     w["status"] = "input"
                     state["pending_question"] = q
                     state["next"] = state["board"]["phase"] = "input"
@@ -1643,7 +1653,7 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                     + questions.RULES
                     + "\n严格按 JSON Schema 输出，必须提供 status、summary、guidance、question、options。"
                 )
-                sup_res, _ = call_single(
+                sup_res, sup_attempt = call_single(
                     "lead_supervise",
                     cfg["lead"],
                     sup_prompt,
@@ -1652,10 +1662,12 @@ def _run_execution_phase(worker, state: dict, folder: Path, project: Path, save,
                     extra_schema=LEAD_SUPERVISE_SCHEMA,
                 )
                 w.pop("pending_result")
-                w["messages"].append({"role": "worker", "route": w["route"], "text": res["summary"]})
+                w["messages"].append({"role": "worker", "route": w["route"], "text": res["summary"],
+                                      "activity": w.get("activity")})
                 verdict = sup_res["status"]
                 guidance = str(sup_res.get("guidance") or "").strip()
                 _log_supervision(state, "supervise", verdict, sup_res["summary"], worker_id=w["id"])
+                state["board"]["supervision_log"][-1]["activity"] = saved_activity(sup_attempt)
 
                 if verdict == "accept":
                     w["status"] = "done"

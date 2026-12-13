@@ -102,10 +102,20 @@ elif name == "agy":
     print(json.dumps({"event":"result","result":{"status":"SUCCESS","structured_output":result}}), flush=True)
 elif name == "claude":
     assert arg("--permission-mode") == ("acceptEdits" if data in ("blocked","done","confirm_action") or (data=="needs_input" and "writable" in step) else "plan")
-    print(json.dumps({"result":result}))
+    assert arg("--output-format") == "stream-json" and "--verbose" in args
+    print(json.dumps({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"HIDDEN"},
+        {"type":"tool_use","id":"one","name":"Read","input":{"file_path":"/HIDDEN/notes.md"}}]}}))
+    print(json.dumps({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"one","content":"HIDDEN"}]}}))
+    print(json.dumps({"type":"result","structured_output":result}))
 else:
-    assert "--approval-mode" in args
-    print(json.dumps({"response":json.dumps(result)}))
+    assert "--approval-mode" in args and arg("--output-format") == "stream-json"
+    print(json.dumps({"type":"message","role":"assistant","content":"HIDDEN"}))
+    print(json.dumps({"type":"tool_use","tool_name":"run_shell_command","tool_id":"one","parameters":{"command":"nvidia-smi HIDDEN"}}))
+    print(json.dumps({"type":"tool_result","tool_id":"one","status":"error","output":"HIDDEN"}))
+    print(json.dumps({"type":"message","role":"user","content":"HIDDEN"}))
+    for chunk in (json.dumps(result)[:7],json.dumps(result)[7:]):
+        print(json.dumps({"type":"message","role":"assistant","delta":True,"content":chunk}))
+    print(json.dumps({"type":"result","status":"success"}))
 '''
 
 P = ["agy", "gemini-4-neon-high", "ready"]

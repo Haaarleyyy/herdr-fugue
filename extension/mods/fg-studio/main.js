@@ -49,8 +49,7 @@ export default class Studio extends View {
     this.search.on("change",(_e,c)=>c.notify());
     this.scroll=ScrollHandle.new();
     this.measureScroll=ScrollHandle.new();
-    this.traceScroll=ScrollHandle.new();
-    this.traceOpen={};this.traceKey=null;this.tracePosition=null;
+    this.traceOpen={};
     initTimers(this);
     if(checking())return;
     // The pane is created before Herdr has switched focus to the new tab.
@@ -290,7 +289,7 @@ export default class Studio extends View {
         const changed=this.changeDetail(info.detail||null,{...target,folder:info.folder});
         if(changed)this.timerForm=null;
         if(this.measuring)[this.scroll,this.measureScroll]=[this.measureScroll,this.scroll];
-        if(!changed&&this.detail&&was!==this.detail.token&&this.detail.mode!=="team"){
+        if(!changed&&this.detail?.route&&was!==this.detail.token&&this.detail.mode!=="team"){
           this.mode=this.detail.mode;this.route=this.detail.route;
           this.source=this.route.split(":")[0];this.agents[this.source]=this.route;
         }
@@ -465,7 +464,6 @@ export default class Studio extends View {
         } else if(action==="stop") {
           this.stopping=!!result.stopping;
         } else {
-          this.traceKey=null;this.tracePosition=null;
           this.job=result;this.follow=true;this.stopping=false;this.checked=Date.now();
           this.data.jobs=[result,...(result.siblings||[]),...(this.data.jobs||[]).filter(j=>j.run!==result.run)];
           if(result.warning)notify({title:"部分任务未启动",body:result.warning,level:"error"});

@@ -1,4 +1,4 @@
-import { taskActivity } from "./activity.js";
+import { inlineActivity } from "./activity.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Textarea, TextView } from "gpui-base";
 import { theme, notify } from "herdr";
@@ -62,11 +62,13 @@ function childCard(d,m,i) {
       .when(running,e=>e.child(glyph("spinner",13,t.accent).spin(940)))
       .child(line(m.queued?"追问待处理":!active&&m.status==="running"?"已中断":states[m.status]||m.status,12,color).pr(6)))
     .when(!!m.task,e=>e.child(open?para(m.task,t.muted).px(7):line(m.task,13,t.muted).px(7).tooltip(m.task)))
-    .when(!!m.activity?.rows?.length&&(running||open),e=>e.child(taskActivity(m.activity,open,running)))
     .when(!!m.error,e=>e.child(para(m.error,"#D97731").px(7)))
     .when(open,e=>e.children(m.messages.map((a,k)=>v_flex().w_full().flex_none().p(7).gap(5)
       .child(line(a.role==="user"?"我的追问":AGENTS[tag]+"  ·  回复",12,a.role==="user"?t.muted:t.accent))
-      .child(a.role==="user"?para(a.text,t.foreground):md(id+"-"+k,a.text)))))
+      .child(a.role==="user"?para(a.text,t.foreground):md(id+"-"+k,a.text))
+      .when(!!a.activity?.rows?.length,x=>x.child(inlineActivity(d,id+"-reply-"+k,a.activity))))))
+    .when(running||(open&&!!m.activity?.rows?.length&&(m.status!=="done"||!last?.activity)),
+      e=>e.child(inlineActivity(d,id+"-child-"+m.started,m.activity,running)))
     .when(!!m.task,e=>e.child(h_flex().items_center().flex_wrap().gap(4)
       .child(button("toggle-"+i,open?"收起":"查看详情",null,()=>d.unfolded[id]=!open,{h:26,color:t.accent}))
       .when(!!last&&last.role!=="user",x=>x.child(button("copy-child"+i,"","copy",c=>{
@@ -102,18 +104,23 @@ export function dispatchBoard(d) {
       .child(line(count+" / "+b.members.length+" 已完成",12,t.muted)))
     .child(threadView(d,"board-"+v.id,v_flex().gap(12).pt(8)
       .child(para(v.messages[0].text,t.foreground).p(12).rounded(12).bg(t.chrome).flex_none())
-      .when(live&&!!b.activity?.rows?.length,e=>e.child(taskActivity(b.activity,false,live)))
       .when(!!b.outline,e=>e.child(md(v.id+"-plan",b.outline)))
+      .when(!!b.outline_activity?.rows?.length,e=>e.child(inlineActivity(d,v.id+"-plan",b.outline_activity)))
       .children((b.round_notes||[]).map((rn,ri)=>v_flex().w_full().gap(5).p(10).rounded(12).bg(t.chrome).flex_none()
         .child(line("第 "+rn.round+" 轮交叉讨论引导（共识与追问）",12,t.accent).font_medium())
-        .child(md(v.id+"-rnote-"+ri,rn.summary))))
+        .child(md(v.id+"-rnote-"+ri,rn.summary))
+        .when(!!rn.activity?.rows?.length,e=>e.child(inlineActivity(d,v.id+"-rnote-"+ri,rn.activity)))))
       .children(b.members.map((m,i)=>childCard(d,m,i)))
       .children(summaries.map((a,i)=>v_flex().w_full().gap(8).p(6).flex_none()
         .child(h_flex().items_center().gap(6)
           .child(provider((a.route||v.route).split(":")[0],16))
           .child(line((done&&i===summaries.length-1?"主控汇总":"历史汇总")+"  ·  第 "+(i+1)+" 轮",14).font_semibold())
           .child(gap()).child(button("copy-summary"+i,"","copy",c=>{c.write_to_clipboard(a.text);notify({title:"已复制汇总"});},{tip:"复制汇总"})))
-        .child(md(v.id+"-summary-"+i,a.text)))),8,785))
+        .child(md(v.id+"-summary-"+i,a.text))
+        .when(!!a.activity?.rows?.length,e=>e.child(inlineActivity(d,v.id+"-summary-"+i,a.activity)))))
+      .when(live&&["planning","merging"].includes(b.phase),e=>e.child(v_flex().w_full().gap(5).flex_none()
+        .child(line(AGENTS[lead]+" 主控 · "+steps[b.phase],12,t.muted))
+        .child(inlineActivity(d,v.id+"-lead-"+b.phase+"-"+b.current_round,b.activity,true)))),8,785))
     .child(h_flex().flex_none().w_full().max_w(785).items_center().flex_wrap().gap(6).pt(9)
       .child(line("只读调度",12,t.dim)).child(gap())
       .when(live,e=>e.child(button("stop","全部停止","stop",c=>d.request("stop",c),{off:busy||d.stopping,border:true})))

@@ -72,6 +72,13 @@ if "当前阶段：方案起草" in prompt or "当前阶段：方案多轮互辩
 elif "当前阶段：方案红队审查" in prompt:
     assert not writable
     n = bump("plan_critique")
+    if mode == "progress":
+        print(json.dumps({"type":"tool_use","tool_id":"same","tool_name":"read_file",
+                          "parameters":{"path":name+".md"}}), flush=True)
+        if name == "codex":
+            import time
+            time.sleep(1.8)
+        print(json.dumps({"type":"tool_result","tool_id":"same","status":"success"}), flush=True)
     if mode == "early_consensus" and "第 2/3 轮" in prompt:
         emit({"status": "agree", "summary": f"第 2 轮已无实质分歧，达成共识 #{n}"})
     else:
@@ -512,6 +519,26 @@ class OrchestraTest(unittest.TestCase):
         snap2 = self._wait(run_id)
         self.assertIsNone(snap2["job"].get("error"))
         self.assertEqual(snap2["detail"]["stage"], "complete")
+
+    def test_parallel_critic_activity_stays_with_its_owner(self):
+        os.environ["ORCH_SCENARIO"]="progress"
+        job=self._req(dict(action="start", mode="orchestra", config=self._cfg(), gate=True, text="会审"))
+        deadline=time.monotonic()+8
+        live=None
+        while time.monotonic()<deadline:
+            rounds=self.ws.detail(job["run"])["orchestra"]["plan_rounds"]
+            if rounds:
+                a,b=rounds[0]["critiques"]
+                if a["status"]=="running" and b["status"]=="done":
+                    live=a["activity"]["rows"][0]
+                    break
+            time.sleep(.05)
+        snap=self._wait(job["run"])
+        self.assertIsNotNone(live)
+        self.assertEqual((live["label"],live["phase"]),("codex.md","active"))
+        saved=snap["detail"]["orchestra"]["plan_rounds"][0]["debates"][0]["critiques"]
+        self.assertEqual([c["activity"]["rows"][0]["label"] for c in saved],["codex.md","gemini.md"])
+        self.assertTrue(all(c["activity"]["rows"][0]["phase"]=="done" for c in saved))
 
     def test_multi_round_plan_debate_and_early_consensus(self):
         # 3 full debate rounds with 1 critic

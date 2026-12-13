@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, Textarea, TextView } from "gpui-base";
 import { theme, notify } from "herdr";
-import { taskActivity, activityPanel } from "./activity.js";
+import { inlineActivity, liveTurn } from "./activity.js";
 import { questionPanel } from "./question.js";
 import { AGENTS, PHASE, button, caption, effortLabel, elapsed, gap, glyph, line, provider, threadView, stamp } from "./ui.js";
 
@@ -214,12 +214,14 @@ function workerCard(d, w, i, allWorkers) {
     .when(!!w.allowed_paths?.length && (open || !!w.out_of_scope_files?.length), e => e.child(line("允许范围：" + w.allowed_paths.join(", "), 11.5, t.dim).px(6)))
     .when(!!w.changed_files?.length, e => e.child(line("改动文件（" + w.changed_files.length + "）：" + w.changed_files.slice(0, 6).join(", "), 11.5, t.muted).px(6)))
     .when(!!w.out_of_scope_files?.length, e => e.child(line("⚠️ 越界文件：" + w.out_of_scope_files.join(", "), 11.5, "#D97731").px(6)))
-    .when(!!w.activity?.rows?.length && (running || open), e => e.child(taskActivity(w.activity, open, running)))
     .when(!!w.error, e => e.child(para(w.error, "#D97731").px(6)))
     .when(open && !!w.messages?.length, e => e.children(w.messages.map((m, k) =>
       v_flex().w_full().flex_none().p(6).gap(4)
         .child(line(m.role === "user" ? "人工指令" : w.name + " · 汇报", 11.5, m.role === "user" ? t.muted : t.accent))
-        .child(m.role === "user" ? para(m.text, t.foreground) : md(key + "-m-" + k, m.text)))))
+        .child(m.role === "user" ? para(m.text, t.foreground) : md(key + "-m-" + k, m.text))
+        .when(!!m.activity?.rows?.length, x => x.child(inlineActivity(d, key + "-m-" + k, m.activity))))))
+    .when(running || (open && !!w.activity?.rows?.length && (!lastMsg?.activity || !["done","input"].includes(w.status))),
+      e => e.child(inlineActivity(d, key + "-work-" + w.started, w.activity, running)))
     .when(!!w.instruction, e => e.child(h_flex().items_center().flex_wrap().gap(5)
       .child(button("ow-tog-" + i, open ? "收起" : "查看详情", null, () => { d.orchOpen[key] = !open; }, { h: 25, size: 12, color: t.accent }))
       .when(!!lastMsg, x => x.child(button("ow-copy-" + i, "", "copy", c => {
@@ -253,7 +255,8 @@ export function orchestraBoard(d, composerFn, progressFn) {
   const rounds = o.plan_rounds || [];
   const latestRound = rounds[rounds.length - 1];
   const councilKey = v.id + "-council";
-  const councilOpen = !!d.orchOpen[councilKey];
+  const reviewing = live && d.job.stage === "plan_critique";
+  const councilOpen = d.orchOpen[councilKey] ?? reviewing;
   const logKey = v.id + "-suplog";
   const logOpen = !!d.orchOpen[logKey];
   const workers = b.workers || [];
@@ -301,6 +304,7 @@ export function orchestraBoard(d, composerFn, progressFn) {
             v_flex().gap(6).flex_none().when(di > 0, z => z.pt(8).border_t(1).border_color(t.border))
               .child(line("第 " + db.round + " 轮 · 提案与修订（" + caption(d.data, db.proposal.route) + "）", 12, t.accent).font_medium())
               .child(md(v.id + "-deb-p-" + latestRound.version + "-" + di, db.proposal.summary))
+              .when(!!db.proposal.activity?.rows?.length, z => z.child(inlineActivity(d, councilKey + "-p-" + latestRound.version + "-" + di, db.proposal.activity)))
               .children((db.critiques || []).map((c, ci) =>
                 v_flex().gap(4).flex_none().pl(8).border_l(2).border_color(t.border)
                   .child(h_flex().items_center().gap(6)
@@ -308,11 +312,14 @@ export function orchestraBoard(d, composerFn, progressFn) {
                     .child(line("红队 #" + (ci + 1) + " · " + caption(d.data, c.route), 12, t.muted).font_medium())
                     .child(line(c.verdict === "agree" ? "已达成共识" : c.status === "done" ? "已提意见" : c.status === "failed" ? "失败" : "审查中", 11, c.verdict === "agree" ? "#259673" : c.status === "failed" ? "#D97731" : t.dim)))
                   .when(!!c.summary, z => z.child(md(v.id + "-deb-c-" + latestRound.version + "-" + di + "-" + ci, c.summary)))
+                  .when(!!c.activity?.rows?.length || reviewing && c.status !== "done" && c.status !== "failed",
+                    z => z.child(inlineActivity(d, councilKey + "-c-" + latestRound.version + "-" + di + "-" + ci, c.activity, reviewing && ["pending", "running"].includes(c.status))))
                   .when(!!c.error, z => z.child(para(c.error, "#D97731"))))))))
           .when(!(latestRound.debates || []).length, y => y
             .child(v_flex().gap(4).flex_none()
               .child(line("初稿 · " + caption(d.data, latestRound.draft.route), 12, t.muted).font_medium())
-              .child(md(v.id + "-draft-" + latestRound.version, latestRound.draft.summary)))
+              .child(md(v.id + "-draft-" + latestRound.version, latestRound.draft.summary))
+              .when(!!latestRound.draft.activity?.rows?.length, z => z.child(inlineActivity(d, councilKey + "-d-" + latestRound.version, latestRound.draft.activity))))
             .children((latestRound.critiques || []).map((c, ci) =>
               v_flex().gap(4).flex_none().pt(6).border_t(1).border_color(t.border)
                 .child(h_flex().items_center().gap(6)
@@ -320,8 +327,10 @@ export function orchestraBoard(d, composerFn, progressFn) {
                   .child(line("红队审查 #" + (ci + 1) + " · " + caption(d.data, c.route), 12, t.muted).font_medium())
                   .child(line(c.status === "done" ? "已完成" : c.status === "failed" ? "失败" : "审查中", 11, c.status === "failed" ? "#D97731" : t.dim)))
                 .when(!!c.summary, z => z.child(md(v.id + "-crit-" + latestRound.version + "-" + ci, c.summary)))
+                .when(!!c.activity?.rows?.length, z => z.child(inlineActivity(d, councilKey + "-legacy-" + latestRound.version + "-" + ci, c.activity)))
                 .when(!!c.error, z => z.child(para(c.error, "#D97731"))))))))
         .when(!!o.plan_text, x => x.child(md(v.id + "-plan-final", o.plan_text)))
+        .when(!!latestRound.final?.activity?.rows?.length, x => x.child(inlineActivity(d, councilKey + "-final-" + latestRound.version, latestRound.final.activity)))
         .when(!o.plan_text && !!latestRound.draft?.summary, x => x.child(line("红队审查与方案收敛进行中…", 12.5, t.muted)))))
       .when(showExec, e => e.child(v_flex().w_full().flex_none().gap(10)
         .child(h_flex().items_center().gap(7).flex_wrap()
@@ -333,7 +342,8 @@ export function orchestraBoard(d, composerFn, progressFn) {
           x.child(para(b.supervision_log[b.supervision_log.length - 1].text, "#D97731")))
         .when(!!b.outline, x => x.child(v_flex().p(11).rounded(12).bg(t.chrome).flex_none().gap(4)
           .child(line("主控分工与依赖说明", 12, t.muted).font_medium())
-          .child(md(v.id + "-outline", b.outline))))
+          .child(md(v.id + "-outline", b.outline))
+          .when(!!b.outline_activity?.rows?.length, y => y.child(inlineActivity(d, v.id + "-outline", b.outline_activity)))))
         .children(workers.map((w, i) => workerCard(d, w, i, workers)))
         .when((b.supervision_log || []).length > 0, x => x.child(v_flex().rounded(12).border_1().border_color(t.border).p(9).gap(6).flex_none()
           .child(h_flex().items_center().gap(6)
@@ -347,14 +357,16 @@ export function orchestraBoard(d, composerFn, progressFn) {
                 .child(line(stamp(ev.at), 11, t.dim))
                 .child(line(ev.event + " → " + ev.decision, 11.5, t.accent).font_medium())
                 .when(!!ev.worker_id, z => z.child(line("[" + ev.worker_id + "]", 11, t.muted))))
-              .child(para(ev.text, t.muted)))))))))
+              .child(para(ev.text, t.muted))
+              .when(!!ev.activity?.rows?.length, z => z.child(inlineActivity(d, logKey + "-" + ei, ev.activity))))))))))
       .when(!!b.integration?.summary, e => e.child(v_flex().w_full().flex_none().rounded(14).border_1().border_color(t.border).p(12).gap(8)
         .child(h_flex().items_center().gap(7)
           .child(provider(b.integration.route.split(":")[0], 16))
           .child(line("主控整合汇总 · " + caption(d.data, b.integration.route), 13.5).font_semibold())
           .child(gap())
           .child(button("orch-copy-int", "", "copy", c => { c.write_to_clipboard(b.integration.summary); notify({ title: "已复制汇总", timeout: 1300 }); }, { h: 25, tip: "复制主控汇总" })))
-        .child(md(v.id + "-integration", b.integration.summary))))
+        .child(md(v.id + "-integration", b.integration.summary))
+        .when(!!b.integration.activity?.rows?.length, x => x.child(inlineActivity(d, v.id + "-integration", b.integration.activity)))))
       .children((b.audits || []).map((a, ai) => {
         const [vLabel, vColor] = AUDIT_VERDICT[a.status] || [a.status, t.muted];
         return v_flex().w_full().flex_none().rounded(14).border_1().border_color(t.border).p(12).gap(8)
@@ -364,9 +376,10 @@ export function orchestraBoard(d, composerFn, progressFn) {
             .child(line(vLabel, 12, vColor).font_medium())
             .child(gap())
             .child(button("orch-copy-aud-" + ai, "", "copy", c => { c.write_to_clipboard(a.summary); notify({ title: "已复制终审报告", timeout: 1300 }); }, { h: 25, tip: "复制终审意见" })))
-          .child(md(v.id + "-audit-" + ai, a.summary));
-      })), 10))
-    .child(v_flex().flex_none().w_full().max_w(790).pt(6)
-      .when(!d.job.queued && (!waiting || d.h > 570), el => el.child(activityPanel(d)))
-      .child(foot));
+          .child(md(v.id + "-audit-" + ai, a.summary))
+          .when(!!a.activity?.rows?.length, x => x.child(inlineActivity(d, v.id + "-audit-" + ai, a.activity)));
+      }))
+      .when(!d.job.queued && !!d.job.route && !["plan_critique", "execute"].includes(d.job.stage) &&
+        (live || d.job.error && !!d.job.activity?.rows?.length), e => e.child(liveTurn(d))), 10))
+    .child(v_flex().flex_none().w_full().max_w(790).pt(6).child(foot));
 }

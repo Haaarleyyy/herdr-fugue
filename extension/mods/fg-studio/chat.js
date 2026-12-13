@@ -1,7 +1,7 @@
 import { roster, dispatchBoard } from "./dispatch.js";
 import { orchestraRoster, orchestraBoard } from "./orchestra.js";
 import { questionPanel } from "./question.js";
-import { activityPanel } from "./activity.js";
+import { inlineActivity, liveTurn } from "./activity.js";
 import { timerReview, timerBar, proposalCard } from "./schedules.js";
 import { div } from "gpui-kit";
 import { h_flex, v_flex, TextView, Textarea } from "gpui-base";
@@ -37,14 +37,17 @@ function message(d,m,i) {
       .child(line(modelCaption(d.data,m.route),13).font_semibold().tooltip(m.route)).child(line(role,12,t.dim))
       .when(!!tag,el=>el.child(line(tag,11,t.dim))).child(gap()).child(copy))
     .child(m.proposal&&i===d.detail.messages.length-1&&d.detail.stage==="complete"
-      ?proposalCard(d,m):TextView.markdown("msg-"+d.detail.id+"-"+i,m.proposal||m.text).raw_html(false).selectable(true).w_full().text_size(14));
+      ?proposalCard(d,m):TextView.markdown("msg-"+d.detail.id+"-"+i,m.proposal||m.text).raw_html(false).selectable(true).w_full().text_size(14))
+    .when(!!m.activity?.rows?.length,e=>e.child(inlineActivity(d,d.detail.id+"-"+i,m.activity)));
 }
 function progress(d) {
   const t=theme(), j=d.job;
+  const active=j.activity?.rows?.filter(r=>r.phase==="active")||[];
+  const status=active.length?"正在"+phaseName(d,j.stage)+" · "+active.length+" 项操作进行中":
+    j.activity?.count?"等待下一步或回复":"正在"+phaseName(d,j.stage);
   return h_flex().items_center().gap(9).flex_none().h(45)
-    .child(glyph("spinner",16,t.accent).spin(920)).child(line(d.stopping?"正在停止":j.queued?"排队中 · 等待同项目任务结束":"正在"+phaseName(d,j.stage),13,t.muted))
-    .when(Boolean(j.route)&&d.w>460,el=>el.child(line(modelCaption(d.data,j.route),12,t.dim)))
-    .child(line(elapsed(j.started||j.at),12,t.dim)).child(gap())
+    .child(glyph("spinner",16,t.accent).spin(920)).child(line(d.stopping?"正在停止":j.queued?"排队中 · 等待同项目任务结束":status,13,t.muted))
+    .when(!!(j.started||j.at),el=>el.child(line(elapsed(j.started||j.at),12,t.dim))).child(gap())
     .child(button("stop","停止","stop",c=>d.request("stop",c),{off:d.pending||d.stopping,border:true}));
 }
 function gate(d) {
@@ -183,10 +186,12 @@ function home(d) {
     .child(div().flex_1().min_h(15)).child(div().h(d.h>460?40:6).flex_none());
 }
 function transcript(d) {
-  const v=d.detail;
+  const v=d.detail,j=d.job;
+  const current=j.run===v?.id&&!j.queued&&(j.busy||(j.error&&j.activity?.rows?.length));
   return threadView(d,"thread-"+(v?.id||"pending"),v_flex().gap(22).pt(14)
     .children((v?.messages||[]).map((m,i)=>message(d,m,i)))
     .when(!v&&!!d.pendingText,el=>el.child(message(d,{role:"user",text:d.pendingText},0)))
+    .when(!!current,el=>el.child(liveTurn(d)))
     .when(!!d.job.notice&&d.job.run===v?.id,el=>el.child(line(d.job.notice,12,theme().muted))),25);
 }
 
@@ -205,7 +210,7 @@ export async function prepareTranscript(d,info,epoch,c) {
   if(!detail||detail.dispatch||detail.mode==="orchestra"||
      (d.page==="chat"&&info.folder===d.folder&&detail.id===d.detail?.id))return;
   const scroll=d.measureScroll;
-  const next={detail,folder:info.folder,scroll,page:"chat",w:d.w,job:info.job||{},data:info.models?info:d.data};
+  const next={detail,folder:info.folder,scroll,page:"chat",w:d.w,job:info.job||{},data:info.models?info:d.data,traceOpen:d.traceOpen};
   d.measuring=next;
   scroll.scroll_to_item(1);
   c.notify();
@@ -250,5 +255,5 @@ export function chat(d) {
           .child(line(role==="plan"?"方案":role==="build"?"实施":"审核",12,on?t.foreground:t.muted));
       })).child(gap()).child(line(live?"运行中":PHASE[status]||"待继续",12,t.muted))))
     .child(transcript(d))
-    .child(v_flex().flex_none().w_full().max_w(790).pt(6).when(!d.job.queued&&(!waiting||d.h>570),el=>el.child(activityPanel(d))).child(foot));
+    .child(v_flex().flex_none().w_full().max_w(790).pt(6).child(foot));
 }

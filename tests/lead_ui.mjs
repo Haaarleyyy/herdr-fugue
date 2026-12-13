@@ -23,7 +23,7 @@ const cx = {notify(){}, stop_propagation(){}, spawn(fn){pending = fn(cx);}};
 const ctx = vm.createContext({
   View:class {}, appHome:()=>"", theme:()=>({background:"#ffffff"}), div:element, svg:element,
   image:element, h_flex:element, v_flex:element, Input:{new:element}, Textarea:{new:element},
-  TextView:{markdown:element}, activityPanel:element,
+  TextView:{markdown:(_key,text)=>element().child(text)},
   writeTextFile:async (_, body)=>{request = JSON.parse(body);}
 });
 const modules = ["ui","orchestra","question","workspace","dispatch","pages","main","chat","schedules","activity"].map(name =>
@@ -32,7 +32,7 @@ const modules = ["ui","orchestra","question","workspace","dispatch","pages","mai
 modules[1] = "Object.assign(this, (()=>{" + modules[1] + "\nreturn {cloneOrchestra,orchestraRoster,orchestraBoard}})());";
 modules[7] = "Object.assign(this, (()=>{" + modules[7] + "\nreturn {initComposer,chat,composer,message,prepareTranscript,measureTranscript}})());";
 modules[8] = "Object.assign(this, (()=>{" + modules[8] + "\nreturn {parseSchedule,initTimers,offerTimer,openTimers,refreshTimers,timers,timerReview,timerBar,proposalCard}})());";
-modules[9] = "Object.assign(this, (()=>{" + modules[9] + "\nreturn {activityPanel,toggleActivity}})());";
+modules[9] = "Object.assign(this, (()=>{" + modules[9] + "\nreturn {inlineActivity,liveTurn,toggleActivity}})());";
 vm.runInContext(modules.join("\n") + "\nthis.Studio=Studio",ctx);
 const agents = ["codex","agy","claude","gemini"];
 function studio(installed) {
@@ -711,19 +711,61 @@ console.log("Verified thread schedule preview, explicit confirmation, scope, man
 thread.job={busy:true,key:"demo",run:thread.detail.id,stage:"plan",started:1,route:thread.route,
   activity:{count:3,rows:[{kind:"progress",phase:"done",label:"正在核对实验进度"},
     {kind:"read",phase:"done",label:"读取训练日志"},{kind:"remote",phase:"active",label:"执行远程命令"}]}};
-thread.traceScroll={scroll_to_item(i){this.target=i;}};
-renderedText.length=0;
-ctx.activityPanel(thread);
-assert(renderedText.includes("正在核对实验进度"));
-assert(renderedText.includes("读取训练日志"));
-assert.equal(thread.traceScroll.target,1);
+const trace=thread.job.activity;
+const reply=(text,activity)=>({role:"ask",route:thread.route,text,activity});
+const stepsFor=label=>({count:1,rows:[{kind:"read",phase:"done",label}]});
+function readChat(){
+  buttons.clear();
+  renderedText.length=0;
+  ctx.chat(thread);
+  return [...renderedText];
+}
+thread.detail.messages=[reply("第一条回复",stepsFor("第一条记录")),{role:"user",text:"下一次检查"}];
+let lines=readChat();
+const parts=["第一条回复","第一条记录","下一次检查","正在核对实验进度","读取训练日志","执行远程命令"];
+assert.deepEqual(lines.filter(l=>parts.includes(l)),parts);
+assert(!lines.includes("实时进展")&&!lines.includes("执行过程"));
 ctx.toggleActivity(thread);
-renderedText.length=0;
-ctx.activityPanel(thread);
-assert(renderedText.includes("正在核对实验进度"));
-assert(renderedText.includes("执行远程命令"));
-assert(!renderedText.includes("读取训练日志"));
-console.log("Verified public live progress and latest tool stay visible when folded.");
+assert(!readChat().includes("正在核对实验进度"));
+thread.job.run="unrelated";
+assert(!readChat().includes("执行远程命令"));
+thread.job={};
+thread.detail.messages.push(reply("第二条回复",trace));
+lines=readChat();
+assert(lines.includes("展开前 1 步")&&!lines.includes("进行中"));
+buttons.get("fg-steps-chat-example-2")({},cx);
+lines=readChat();
+assert(lines.indexOf("正在核对实验进度")>lines.indexOf("第二条回复"));
+assert.equal(lines.filter(l=>l==="第一条记录").length,1);
+thread.detail.dispatch={phase:"working",members:["A","B"].map(tag=>({
+  route:thread.route,status:"running",task:"任务 "+tag,activity:stepsFor("活动 "+tag),messages:[]
+}))};
+thread.detail.messages=[{role:"user",text:"并行检查"}];
+thread.job={busy:true,run:thread.detail.id,at:1};
+thread.mode="ask";
+lines=readChat();
+assert.deepEqual(lines.filter(l=>/^(任务|活动) [AB]$/.test(l)),["任务 A","活动 A","任务 B","活动 B"]);
+const child=thread.detail.dispatch.members[0];
+child.status="done";
+child.messages=[reply("旧回复",stepsFor("旧步骤")),reply("新回复",child.activity)];
+thread.unfolded["chat-example-0"]=true;
+lines=readChat();
+assert.deepEqual(lines.filter(l=>["旧回复","旧步骤","新回复","活动 A"].includes(l)),["旧回复","旧步骤","新回复","活动 A"]);
+const critics=["A","B"].map(tag=>({route:thread.route,status:"running",activity:stepsFor("审查 "+tag)}));
+const traceDraft={route:thread.route,summary:"初稿",activity:stepsFor("起草步骤")};
+const debate={round:1,proposal:traceDraft,critiques:critics};
+thread.detail={id:"review",mode:"orchestra",stage:"plan_critique",messages:[],
+  orchestra:{config:{plan_lead:thread.route,lead:thread.route},board:{workers:[]},
+    plan_rounds:[{version:1,debates:[debate],draft:traceDraft,critiques:critics}]}};
+thread.job={busy:true,stage:"plan_critique",run:"review",route:critics.map(c=>c.route).join(",")};
+lines=readChat();
+assert.deepEqual(lines.filter(l=>["起草步骤","审查 A","审查 B"].includes(l)),["起草步骤","审查 A","审查 B"]);
+assert(!lines.includes(thread.job.route));
+thread.detail.stage=thread.job.stage="execute";
+thread.detail.orchestra.board.workers=critics.map((c,i)=>({...c,id:"w"+i,name:"工位 "+i,instruction:"执行步骤"}));
+lines=readChat();
+assert.deepEqual(lines.filter(l=>["起草步骤","审查 A","审查 B"].includes(l)),["审查 A","审查 B"]);
+console.log("Verified inline turn order, history, disclosure, live isolation and per-member progress.");
 
 // The update dialog checks only on demand. The action pins precisely the SHA on screen.
 const updaterSource=readFileSync(new URL("../extension/mods/fg-new-menu/update.js",import.meta.url),"utf8")

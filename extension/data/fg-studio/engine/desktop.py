@@ -22,7 +22,7 @@ import questions
 import dispatch
 import orchestra
 import schedules
-from activity import Activity, saved_activity
+from activity import Activity, display_messages, saved_activity
 from aris_bridge import FileLock, LockBusy, read, write
 from catalog import PRESETS, check_cli_health, discover_models, parse_route, symphony_families_for_role
 from providers import invoke
@@ -278,6 +278,8 @@ class Workspace:
                         messages.append(dict(role="user", text=h[key]))
         if not isinstance(messages, list) or any(not isinstance(m.get("text"),str) or not isinstance(m.get("role"),str) for m in messages):
             raise ValueError("消息格式异常")
+        if run.startswith("chat-"):
+            messages = display_messages(file.parent, messages)
         return dict(id=run, mode=mode, messages=messages, question=state.get("pending_question"), parent=None if state.get("parent") in hidden else state.get("parent"), stage=state["next"], token=version(state),
                     origin=None if state.get("origin_run") in hidden else state.get("origin_run"),
                     dispatch=state.get("dispatch"), routes=state.get("routes"), route=state.get("route"), gate=True if state["next"]=="complete" else state.get("plan_gate", True))
@@ -685,8 +687,7 @@ class Worker:
             raise KeyboardInterrupt
         if self.tracker and time.monotonic() >= self.next_poll:
             self.next_poll = time.monotonic() + 0.4
-            self.tracker.poll()
-            snapshot = self.tracker.public()
+            snapshot = self.tracker.snapshot()
             if snapshot != self.job.get("activity"):
                 self.update(activity=snapshot)
 
@@ -848,8 +849,7 @@ class Worker:
         finally:
             self.stop.unlink(missing_ok=True)
             if self.tracker:
-                self.tracker.poll(finished=True)
-                self.job["activity"] = self.tracker.public(finished=True)
+                self.job["activity"] = self.tracker.snapshot(finished=True)
             stage = None
             try:
                 if self.job.get("run"):

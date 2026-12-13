@@ -193,6 +193,51 @@ activity(2,"DONE","mcp_agy-fast_fast_batch_search",{"queries":[{"pattern":"hidde
         self.assertIn("正在核对实验日志", rows[0]["label"])
         self.assertNotIn("HIDDEN", str(rows))
 
+    def test_inline_tool_labels_and_command_wrappers(self):
+        from activity import saved_activity
+        item = dict(type="mcp_tool_call", id="gh", tool="github.fetch_file",
+                    arguments={"path":"HIDDEN/README.md","repository_full_name":"HIDDEN"})
+        events = [{"type":"item.started","item":item}, {"type":"item.completed","item":dict(item,result="HIDDEN")},
+                  {"type":"item.completed","item":{"id":"cli","type":"command_execution",
+                   "command":"/bin/zsh -lc 'cd /HIDDEN && git diff -- HIDDEN'"}}]
+        (self.p/"stdout.log").write_text("".join(json.dumps(o)+"\n" for o in events))
+        a = saved_activity(self.p.resolve())
+        self.assertEqual([r["label"] for r in a["rows"]], ["GitHub · README.md","Git · diff"])
+        self.assertEqual(a["rows"][0]["phase"], "done")
+        self.assertNotIn("HIDDEN",str(a))
+
+    def test_legacy_activity_labels_only_when_unambiguous(self):
+        from activity import display_messages
+        folder=self.p.resolve()
+        log=folder/("a"*32)
+        log.mkdir()
+        (log/"answer.json").write_text(json.dumps({"summary":"ok"}))
+        item=dict(type="mcp_tool_call",id=1,tool="github.fetch_file",arguments={"path":"docs/README.md"})
+        (log/"stdout.log").write_text(json.dumps(dict(type="item.completed",item=item)))
+        row=dict(kind="tool",label="调用工具",phase="done",seconds=None)
+        msgs=[dict(role="ask",route="codex:default",text="ok",activity=dict(rows=[row],count=1))]
+        self.assertEqual(display_messages(folder,msgs)[0]["activity"]["rows"][0]["label"],"GitHub · README.md")
+        self.assertEqual(msgs[0]["activity"]["rows"][0]["label"],"调用工具")
+        self.assertEqual(display_messages(folder,msgs*2),msgs*2)
+        second=folder/("b"*32)
+        second.mkdir()
+        (second/"answer.json").write_text(json.dumps({"summary":"ok"}))
+        self.assertEqual(display_messages(folder,msgs),msgs)
+
+    def test_streaming_provider_tools_and_final_answer(self):
+        self.steps(["claude","default","ready","Claude reply"], ["gemini","default","ready","Gemini reply"])
+        self.send("start",mode="ask",route="claude:default")
+        first = self.wait()["messages"][-1]
+        self.send("reply",mode="ask",route="gemini:default",text="next")
+        history = self.wait()["messages"]
+        self.assertEqual(history[1], first)
+        self.assertEqual([first["text"],history[-1]["text"]],["Claude reply","Gemini reply"])
+        for msg,label,phase in [(first,"notes.md","done"), (history[-1],"查看显卡占用","error")]:
+            a=msg["activity"]
+            self.assertEqual(a["count"],1)
+            self.assertEqual((a["rows"][0]["label"],a["rows"][0]["phase"]),(label,phase))
+            self.assertNotIn("HIDDEN",str(a))
+
     def test_safe_bounded_activity(self):
         from activity import Activity, LIMIT, saved_activity
         event={"type":"item.started","item":{"type":"command_execution","id":"s","command":"echo TOPSECRET"}}

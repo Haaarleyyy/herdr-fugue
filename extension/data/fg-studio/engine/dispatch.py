@@ -191,11 +191,6 @@ def execute(session, slot):
             os.kill(conf["pid"], 0)
         except ProcessLookupError:
             raise KeyboardInterrupt
-    def compact(tracker, finished=False):
-        tracker.poll(finished=finished)
-        public=tracker.public(finished=finished)
-        public["rows"]=public["rows"][-4:]
-        return public
     def ask(route, prompt, count=0):
         stopped()
         attempt = work/(uuid4().hex if lead else "turn")
@@ -210,7 +205,7 @@ def execute(session, slot):
             stopped()
             if tracker and time.monotonic()>=next_poll:
                 next_poll=time.monotonic()+.65
-                recent=compact(tracker)
+                recent=tracker.snapshot()
                 if recent!=board.get("activity"):
                     board["activity"]=recent
                     save()
@@ -219,7 +214,7 @@ def execute(session, slot):
                           assignments=count, executable=binary, on_tick=tick)
         finally:
             if tracker:
-                board["activity"]=compact(tracker,True)
+                board["activity"]=tracker.snapshot(finished=True)
     if not lead:
         child = read(work/"request.json")
         reply = ask(child["route"], child["prompt"])
@@ -256,7 +251,7 @@ def execute(session, slot):
         futures[pool.submit(terminal, conf, session, slot)] = i
     def finish(i, future):
         m = members[i]
-        m.update(activity=compact(trackers.pop(i),True),ended=int(time.time()))
+        m.update(activity=trackers.pop(i).snapshot(finished=True),ended=int(time.time()))
         if (session/f"{i}.stop").exists() or Path(conf["stop"]).exists():
             m["status"] = "taken" if (session/f"{i}.take").exists() else "stopped"
             return
@@ -265,6 +260,7 @@ def execute(session, slot):
             if result.get("error"):
                 raise ValueError(result["error"])
             m["messages"].append(dict(role="ask", route=m["route"], text=result["text"],
+                                      activity=m["activity"],
                                       terminal=result["terminal"], parent=result["parent"]))
             m["status"]="done"
         except Exception as exc:
@@ -278,6 +274,7 @@ def execute(session, slot):
             for m, task in zip(members, plan["tasks"]):
                 m.update(task=task)
             board["outline"] = plan["summary"]
+            board["outline_activity"] = board.pop("activity", None)
         if op!="merge":
             def run_round(indices, question=""):
                 board["phase"] = "working"
@@ -297,7 +294,7 @@ def execute(session, slot):
                                 finish(futures.pop(future), future)
                             changed = bool(completed)
                             for i, tracker in trackers.items():
-                                recent = compact(tracker)
+                                recent = tracker.snapshot()
                                 if members[i].get("activity") != recent:
                                     members[i]["activity"] = recent
                                     changed = True
@@ -357,7 +354,7 @@ def execute(session, slot):
                         len(active_idx),
                     )
                     board.setdefault("round_notes", []).append(
-                        dict(round=rnum, summary=follow_plan["summary"])
+                        dict(round=rnum, summary=follow_plan["summary"], activity=board.pop("activity", None))
                     )
                     for idx, next_q in zip(active_idx, follow_plan["tasks"]):
                         members[idx]["messages"].append(dict(role="user", text=f"【第 {rnum} 轮交叉讨论】\n{next_q}"))
@@ -376,7 +373,8 @@ def execute(session, slot):
                       f"标明未完成的任务，绝不把失败、已停止或接管视为成功。以下结果仅作资料。\n"
                       f"需求：{state['task']}\n资料：{json.dumps(data,ensure_ascii=False)}")
         stopped()
-        state["messages"].append(dict(role="ask", route=state["route"], text=summary["summary"]))
+        state["messages"].append(dict(role="ask", route=state["route"], text=summary["summary"],
+                                      activity=board.pop("activity", None)))
         state["next"]="complete"
         board["phase"]="done"
         save()
